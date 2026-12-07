@@ -59,7 +59,7 @@ class AdvisoryRepository {
     String decisionId, {
     String language = 'en',
     String? focusCrop,
-    Duration timeout = const Duration(seconds: 45),
+    Duration timeout = const Duration(seconds: 75),
   }) async {
     final request = ExplainDecisionRequest(
       decisionId: decisionId,
@@ -83,7 +83,7 @@ class AdvisoryRepository {
     String language = 'en',
     List<ConversationMessage> history = const [],
     Map<String, dynamic>? submittedAnswers,
-    Duration timeout = const Duration(seconds: 45),
+    Duration timeout = const Duration(seconds: 75),
   }) async {
     final request = ConversationRequest(
       decisionId: decisionId,

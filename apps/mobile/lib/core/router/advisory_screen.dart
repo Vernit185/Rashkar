@@ -78,7 +78,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
   AgriculturalExplanationResponse? _lastExplanation;
   bool _isEvaluating = false;
   bool _isSendingMessage = false;
-  bool _isLlmOnline = true;
+  bool _isLlmOnline = false;
   bool _showFeasibilityBoard = false;
   String? _errorMessage;
 
@@ -108,7 +108,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
     try {
       final res = await _apiClient.get<Map<String, dynamic>>(
         ApiConstants.health,
-        timeout: const Duration(seconds: 4),
+        timeout: const Duration(seconds: 12),
         fromJson: (json) => json as Map<String, dynamic>,
       );
       if (mounted && res['llm_runtime'] != null) {
@@ -330,6 +330,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
 
         if (mounted) {
           setState(() {
+            _isLlmOnline = explanation.generationSource == 'llm_qwen3_8b';
             _messages.add(
               AdvisoryMessage(
                 id: 'eval-exp-${DateTime.now().millisecondsSinceEpoch}',
@@ -356,6 +357,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
 
         if (mounted) {
           setState(() {
+            _isLlmOnline = false;
             _messages.add(
               AdvisoryMessage(
                 id: 'eval-fallback-${DateTime.now().millisecondsSinceEpoch}',
@@ -446,6 +448,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
 
         if (mounted) {
           setState(() {
+            _isLlmOnline = explanation.generationSource == 'llm_qwen3_8b';
             _messages.add(
               AdvisoryMessage(
                 id: 're-eval-${DateTime.now().millisecondsSinceEpoch}',
@@ -471,6 +474,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
 
         if (mounted) {
           setState(() {
+            _isLlmOnline = false;
             _messages.add(
               AdvisoryMessage(
                 id: 're-eval-fallback-${DateTime.now().millisecondsSinceEpoch}',
@@ -505,7 +509,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
   /// Submit user message to conversational dialogue endpoint
   Future<void> _sendMessage(String query) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty || _isSendingMessage || _isEvaluating) return;
 
     final userMsg = AdvisoryMessage(
       id: 'msg-${DateTime.now().millisecondsSinceEpoch}',
@@ -565,6 +569,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
 
       if (mounted) {
         setState(() {
+          _isLlmOnline = response.generationSource == 'llm_qwen3_8b';
           _messages.add(
             AdvisoryMessage(
               id: 'reply-${DateTime.now().millisecondsSinceEpoch}',
@@ -589,6 +594,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
         const badge = '[deterministic_fallback | Guardrails: Enforced | Sources: MPKV Rahuri / ICAR]';
 
         setState(() {
+          _isLlmOnline = false;
           _messages.add(
             AdvisoryMessage(
               id: 'err-${DateTime.now().millisecondsSinceEpoch}',
@@ -872,8 +878,8 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
   /// Compact header status pill showing LLM + Deterministic status
   Widget _buildLlmStatusPill(bool isMr) {
     final label = _isLlmOnline
-        ? (_selectedLanguage == 'mr' ? 'Qwen3:8B सक्रिय' : 'Qwen3:8B Active')
-        : (_selectedLanguage == 'mr' ? 'निश्चित मॉडेल' : 'Deterministic Mode');
+        ? (_selectedLanguage == 'mr' ? 'AI सहाय्यक उपलब्ध' : 'AI Assistant Available')
+        : (_selectedLanguage == 'mr' ? 'मूलभूत मार्गदर्शन उपलब्ध' : 'Basic guidance available');
     final color = _isLlmOnline ? const Color(0xFF81C784) : const Color(0xFFFFB74D);
 
     return Container(
@@ -1229,7 +1235,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
             backgroundColor: const Color(0xFFE8F5E9),
             side: const BorderSide(color: Color(0xFFC8E6C9)),
             padding: const EdgeInsets.symmetric(horizontal: 4),
-            onPressed: () => _sendMessage(p),
+            onPressed: (_isSendingMessage || _isEvaluating) ? null : () => _sendMessage(p),
           );
         },
       ),
@@ -1267,7 +1273,7 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
           const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF1B5E20))),
           const SizedBox(width: 8),
           Text(
-            isMr ? 'CropNet AI विचार करत आहे...' : 'CropNet AI is reasoning from verified agronomic evidence...',
+            isMr ? 'तुमचे उत्तर तयार करत आहे...' : 'Preparing your answer...',
             style: const TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.black54),
           ),
         ],
@@ -1308,16 +1314,16 @@ class _AdvisoryScreenState extends State<AdvisoryScreen> {
                   borderSide: const BorderSide(color: RashkarColors.forest, width: 1.6),
                 ),
               ),
-              onSubmitted: _sendMessage,
+              onSubmitted: (_isSendingMessage || _isEvaluating) ? null : _sendMessage,
             ),
           ),
           const SizedBox(width: 10),
           CircleAvatar(
-            backgroundColor: RashkarColors.forest,
+            backgroundColor: (_isSendingMessage || _isEvaluating) ? RashkarColors.subtleInk : RashkarColors.forest,
             radius: 22,
             child: IconButton(
               icon: const Icon(Icons.send_rounded, color: Colors.white, size: 19),
-              onPressed: () => _sendMessage(_textController.text),
+              onPressed: (_isSendingMessage || _isEvaluating) ? null : () => _sendMessage(_textController.text),
             ),
           ),
         ],
