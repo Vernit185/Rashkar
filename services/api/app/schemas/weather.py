@@ -28,9 +28,10 @@ class CurrentWeatherObservation(BaseModel):
     weather_description: str = Field(..., description="Detailed condition (e.g. scattered clouds)")
     weather_icon: str = Field(..., description="Icon identifier code")
     
-    # Caching Transparency
+    # Caching & Freshness Transparency
     is_cached: bool = Field(default=False, description="Whether returned from local cache")
     cache_age_seconds: Optional[int] = Field(None, description="Seconds since observation was fetched from provider")
+    data_freshness: str = Field(default="live", description="'live', 'cached_fresh', or 'cached_stale'")
 
 
 class WeatherForecastPoint(BaseModel):
@@ -78,6 +79,10 @@ class FarmWeatherForecastResponse(BaseModel):
     daily_summaries: List[DailyForecastSummary]
     hourly_points: List[WeatherForecastPoint]
     is_cached: bool = False
+    cache_age_seconds: Optional[int] = None
+    data_freshness: str = Field(default="live", description="'live', 'cached_fresh', or 'cached_stale'")
+    cache_age_seconds: Optional[int] = None
+    data_freshness: str = Field(default="live", description="'live', 'cached_fresh', or 'cached_stale'")
 
 
 class MonthlyClimatePoint(BaseModel):
@@ -137,6 +142,8 @@ class SeasonalClimateSummary(BaseModel):
     agricultural_seasons: List[AgriculturalSeasonSummary]
     
     is_cached: bool = False
+    cache_age_seconds: Optional[int] = None
+    data_freshness: str = Field(default="live", description="'live', 'cached_fresh', or 'cached_stale'")
     disclaimer: str = Field(
         default="Climate summaries are derived from NASA POWER satellite reanalysis (0.5° x 0.5° grid). "
                 "These values reflect 30-year regional climatological normals and are not micro-climate guarantees.",

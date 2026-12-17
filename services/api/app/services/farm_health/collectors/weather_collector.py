@@ -104,50 +104,43 @@ class WeatherCollector(BaseDomainCollector):
         except Exception as e:
             logger.debug("Live climate summary collection failed: %s", e)
 
-        # 3. Safeguard against synthetic data and preserve existing DB observations:
-        # If not force_refreshing and genuine DB records exist, use genuine DB snapshot.
-        # If external provider returned a simulated fixture and genuine DB snapshot exists,
-        # use the genuine DB snapshot. If no DB records exist, reject simulated fixture.
-        if (not force_refresh and db_current) or (current_obs and ("(Simulated)" in getattr(current_obs, "source", "") or "Calibrated" in getattr(current_obs, "source", ""))):
-            if db_current:
-                from cropnet.services.api.app.schemas.weather import CurrentWeatherObservation
-                temp = float(db_current.temperature if db_current.temperature is not None else 25.0)
+        # 3. Reject any synthetic sources explicitly and fall back to DB rows only when valid
+        if current_obs and ("(Simulated)" in getattr(current_obs, "source", "") or "Calibrated" in getattr(current_obs, "source", "")):
+            current_obs = None
+
+        if not current_obs and db_current and not (
+            "(Simulated)" in (db_current.source or "") or "Calibrated" in (db_current.source or "")
+        ):
+            from cropnet.services.api.app.schemas.weather import CurrentWeatherObservation
+            if db_current.temperature is not None and db_current.humidity is not None:
+                obs_dt = db_current.observation_time if db_current.observation_time.tzinfo else db_current.observation_time.replace(tzinfo=timezone.utc)
+                age_sec = max(0, int((now - obs_dt).total_seconds()))
                 current_obs = CurrentWeatherObservation(
                     farm_id=farm_id,
-                    observation_time=db_current.observation_time,
+                    observation_time=obs_dt,
+                    retrieval_time=db_current.created_at or obs_dt,
                     source=db_current.source or "OpenWeather",
-                    temperature_c=temp,
-                    feels_like_c=float(db_current.feels_like if db_current.feels_like is not None else temp),
-                    temperature_min_c=float(db_current.temperature_min if db_current.temperature_min is not None else (temp - 3.0)),
-                    temperature_max_c=float(db_current.temperature_max if db_current.temperature_max is not None else (temp + 3.0)),
-                    humidity_percent=float(db_current.humidity if db_current.humidity is not None else 50.0),
+                    temperature_c=float(db_current.temperature),
+                    feels_like_c=float(db_current.feels_like if db_current.feels_like is not None else db_current.temperature),
+                    temperature_min_c=float(db_current.temperature_min if db_current.temperature_min is not None else db_current.temperature),
+                    temperature_max_c=float(db_current.temperature_max if db_current.temperature_max is not None else db_current.temperature),
+                    humidity_percent=float(db_current.humidity),
                     wind_speed_ms=float(db_current.wind_speed if db_current.wind_speed is not None else 0.0),
                     wind_direction_deg=db_current.wind_direction,
                     precipitation_mm=float(db_current.precipitation_mm or 0.0),
-                    weather_condition=db_current.weather_condition or "Clear",
-                    weather_description=db_current.weather_description or "clear sky",
+                    weather_condition=db_current.weather_condition or "Unknown",
+                    weather_description=db_current.weather_description or "cached observation",
                     weather_icon=db_current.weather_icon or "01d",
+                    is_cached=True,
+                    cache_age_seconds=age_sec,
+                    data_freshness="cached_stale" if age_sec > (CURRENT_WEATHER_STALE_HOURS * 3600) else "cached_fresh",
                 )
-            else:
-                current_obs = None
 
-        if not db_current and not db_climate:
-            current_obs = None
-            forecast_resp = None
-            climate_resp = None
-
-        # Build climate normals summary directly from db_climate or climate_resp
+        # Build climate normals summary from live/cached climate_resp or genuine DB record
         clim_summary = ClimateNormalsSummary()
         has_climate = False
-        if db_climate:
-            clim_summary = ClimateNormalsSummary(
-                annual_rainfall_mm=db_climate.annual_rainfall_mm,
-                monsoon_rainfall_mm=db_climate.monsoon_rainfall_mm,
-                mean_temperature_c=db_climate.mean_temperature_c,
-                potential_water_stress_indicator=db_climate.potential_water_stress_indicator,
-            )
-            has_climate = True
-        elif climate_resp:
+        climate_last_updated: Optional[datetime] = None
+        if climate_resp and "Calibrated" not in getattr(climate_resp, "source", ""):
             clim_summary = ClimateNormalsSummary(
                 annual_rainfall_mm=climate_resp.annual_rainfall_mm,
                 monsoon_rainfall_mm=climate_resp.monsoon_rainfall_mm,
@@ -155,6 +148,16 @@ class WeatherCollector(BaseDomainCollector):
                 potential_water_stress_indicator=climate_resp.potential_water_stress_indicator,
             )
             has_climate = True
+            climate_last_updated = getattr(climate_resp, "retrieval_time", None)
+        elif db_climate and "Calibrated" not in (db_climate.source or ""):
+            clim_summary = ClimateNormalsSummary(
+                annual_rainfall_mm=db_climate.annual_rainfall_mm,
+                monsoon_rainfall_mm=db_climate.monsoon_rainfall_mm,
+                mean_temperature_c=db_climate.mean_temperature_c,
+                potential_water_stress_indicator=db_climate.potential_water_stress_indicator,
+            )
+            has_climate = True
+            climate_last_updated = db_climate.created_at
 
         # Case A: ZERO genuine weather data available
         if not current_obs and not forecast_resp and not has_climate:
@@ -166,7 +169,7 @@ class WeatherCollector(BaseDomainCollector):
                 climate_normals=ClimateNormalsSummary(),
             )
 
-        # Build current weather summary
+        # Build current weather summary (exposing cache/freshness status honestly)
         cur_summary = CurrentWeatherSummary()
         obs_time = None
         obs_age_hours = 0.0
@@ -175,10 +178,11 @@ class WeatherCollector(BaseDomainCollector):
             if obs_time:
                 obs_utc = obs_time if obs_time.tzinfo else obs_time.replace(tzinfo=timezone.utc)
                 obs_age_hours = max(0.0, (now - obs_utc).total_seconds() / 3600.0)
+            provenance_label = "OPENWEATHER_CACHED" if getattr(current_obs, "is_cached", False) else "OPENWEATHER_OBSERVATION"
             cur_summary = CurrentWeatherSummary(
                 observation_time=obs_time,
-                source=current_obs.source or "OPENWEATHER_OBSERVATION",
-                provenance="OPENWEATHER_OBSERVATION",
+                source=current_obs.source or "OpenWeather",
+                provenance=provenance_label,
                 temperature_c=current_obs.temperature_c,
                 humidity_percent=current_obs.humidity_percent,
                 precipitation_mm=current_obs.precipitation_mm,
@@ -189,7 +193,7 @@ class WeatherCollector(BaseDomainCollector):
 
         # Build forecast summary
         fc_summary = ForecastSummary()
-        if forecast_resp:
+        if forecast_resp and "(Simulated)" not in getattr(forecast_resp, "source", ""):
             summaries = getattr(forecast_resp, "daily_summaries", []) or []
             hourlies = getattr(forecast_resp, "hourly_points", []) or []
             num_days = len(summaries)
@@ -203,9 +207,11 @@ class WeatherCollector(BaseDomainCollector):
                 temp_max_c=max_t,
                 weather_alerts=[],
             )
+        else:
+            forecast_resp = None
 
-        # Freshness & Availability State evaluation
-        last_updated = obs_time or now
+        # Freshness & Availability State evaluation (retains original observation/retrieval timestamp)
+        last_updated = obs_time or getattr(forecast_resp, "retrieval_time", None) or climate_last_updated
         if current_obs and obs_age_hours > CURRENT_WEATHER_STALE_HOURS:
             availability_state = DataAvailabilityState.STALE
         elif not current_obs or not forecast_resp or not has_climate:

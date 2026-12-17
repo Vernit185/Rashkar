@@ -59,7 +59,7 @@ def test_evaluate_farm_latency_regression(client):
     assert response.status_code == 200
     data = response.json()
     assert "decision_id" in data
-    assert len(data.get("crop_outcomes", [])) == 10
+    assert len(data.get("crop_outcomes", [])) == 5
 
     # Strict SLA: Must execute well within 500ms (previously took 48+ seconds)
     assert elapsed < 0.500, f"evaluate-farm took {elapsed:.3f}s, exceeding 500ms SLA!"

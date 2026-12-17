@@ -789,76 +789,26 @@ def _fuse_confirmed_laboratory_measurements(
         else:
             logger.warning("Skipping scientifically invalid laboratory electrical_conductivity: %s", val)
 
-    # 4. Precedence: available_nitrogen
+    # 4. Precedence: available_nitrogen (never derive/fabricate from OC)
     if "available_nitrogen" in latest_by_param:
         m = latest_by_param["available_nitrogen"]
         profile.available_nitrogen = _make_lab_obs(
             "available_nitrogen", m, "Available Nitrogen (Laboratory Measured)", "Farmer-confirmed laboratory measurement (alkaline permanganate)."
         )
-    elif oc_for_n is not None and oc_for_n > 0:
-        # Agronomic standard (ICAR / Indian Soil Health Card):
-        # Available N is estimated from Organic Carbon when mineralized N is not directly tested.
-        derived_n = round(min(max(oc_for_n * 500.0, 50.0), 1200.0), 1)
-        source_m = latest_by_param.get("organic_carbon") or latest_by_param.get("organic_matter")
-        if source_m:
-            profile.available_nitrogen = _make_lab_obs(
-                "available_nitrogen", source_m, "Available Nitrogen (Estimated from Organic Carbon)",
-                f"Agronomically estimated from verified Soil Organic Carbon ({oc_for_n}%) using ICAR conversion standard (Available N = OC% * 500)."
-            )
-            profile.available_nitrogen.value = derived_n
-            profile.available_nitrogen.unit = "kg/ha"
 
-    # 5. Precedence: available_phosphorus
+    # 5. Precedence: available_phosphorus (only direct bioavailable measurement; preserve elemental phosphorus in additional_parameters)
     if "available_phosphorus" in latest_by_param:
         m = latest_by_param["available_phosphorus"]
         profile.available_phosphorus = _make_lab_obs(
             "available_phosphorus", m, "Available Phosphorus (Laboratory Measured)", "Farmer-confirmed laboratory measurement (Olsen P2O5)."
         )
-    elif "phosphorus" in latest_by_param:
-        m = latest_by_param["phosphorus"]
-        p_val = m.farmer_corrected_value if m.farmer_corrected_value is not None else (
-            m.normalized_value if m.normalized_value is not None else m.original_value
-        )
-        p_unit = (m.normalized_unit or m.original_unit or "").lower()
-        if p_val is not None:
-            if "ppm" in p_unit or "mg/kg" in p_unit:
-                conv_val = round(p_val * 2.24, 1)
-                profile.available_phosphorus = _make_lab_obs(
-                    "available_phosphorus", m, "Available Phosphorus (Laboratory Measured)",
-                    f"Converted from verified laboratory measurement ({p_val} ppm * 2.24 = {conv_val} kg/ha)."
-                )
-                profile.available_phosphorus.value = conv_val
-                profile.available_phosphorus.unit = "kg/ha"
-            else:
-                profile.available_phosphorus = _make_lab_obs(
-                    "available_phosphorus", m, "Available Phosphorus (Laboratory Measured)", "Farmer-confirmed laboratory measurement."
-                )
 
-    # 6. Precedence: available_potassium
+    # 6. Precedence: available_potassium (only direct bioavailable measurement; preserve elemental potassium in additional_parameters)
     if "available_potassium" in latest_by_param:
         m = latest_by_param["available_potassium"]
         profile.available_potassium = _make_lab_obs(
             "available_potassium", m, "Available Potassium (Laboratory Measured)", "Farmer-confirmed laboratory measurement (neutral ammonium acetate)."
         )
-    elif "potassium" in latest_by_param:
-        m = latest_by_param["potassium"]
-        k_val = m.farmer_corrected_value if m.farmer_corrected_value is not None else (
-            m.normalized_value if m.normalized_value is not None else m.original_value
-        )
-        k_unit = (m.normalized_unit or m.original_unit or "").lower()
-        if k_val is not None:
-            if "ppm" in k_unit or "mg/kg" in k_unit:
-                conv_val = round(k_val * 2.24, 1)
-                profile.available_potassium = _make_lab_obs(
-                    "available_potassium", m, "Available Potassium (Laboratory Measured)",
-                    f"Converted from verified laboratory measurement ({k_val} ppm * 2.24 = {conv_val} kg/ha)."
-                )
-                profile.available_potassium.value = conv_val
-                profile.available_potassium.unit = "kg/ha"
-            else:
-                profile.available_potassium = _make_lab_obs(
-                    "available_potassium", m, "Available Potassium (Laboratory Measured)", "Farmer-confirmed laboratory measurement."
-                )
 
     # 7. Dual-Source Preservation: keep all baseline SoilGrids modelled estimates
     if profile.sand_percent and "isric_sand_percent" not in profile.additional_parameters:
@@ -872,9 +822,9 @@ def _fuse_confirmed_laboratory_measurements(
     if profile.cation_exchange_capacity and "isric_cec" not in profile.additional_parameters:
         profile.additional_parameters["isric_cec"] = profile.cation_exchange_capacity
 
-    # 8. Preserve micronutrients, heavy metals, and secondary parameters in additional_parameters
+    # 8. Preserve micronutrients, heavy metals, organic matter, elemental P/K, and secondary parameters in additional_parameters
     for key, m in latest_by_param.items():
-        if key not in ("soil_ph", "organic_carbon", "organic_matter", "available_nitrogen", "available_phosphorus", "phosphorus", "available_potassium", "potassium"):
+        if key not in ("soil_ph", "organic_carbon", "available_nitrogen", "available_phosphorus", "available_potassium"):
             param_meta = CANONICAL_SOIL_PARAMETERS.get(key, {})
             disp = param_meta.get("display_name", key.replace("_", " ").title())
             profile.additional_parameters[key] = _make_lab_obs(key, m, f"{disp} (Laboratory Measured)")
@@ -1076,24 +1026,12 @@ async def evaluate_farm_advisory(
 
         if "available_nitrogen" in latest_meas:
             ctx_dict["available_nitrogen_kg_ha"] = _val("available_nitrogen")
-        elif ctx_dict.get("soil_organic_carbon_pct") is not None:
-            ctx_dict["available_nitrogen_kg_ha"] = round(min(max(ctx_dict["soil_organic_carbon_pct"] * 500.0, 50.0), 1200.0), 1)
 
         if "available_phosphorus" in latest_meas:
             ctx_dict["available_phosphorus_kg_ha"] = _val("available_phosphorus")
-        elif "phosphorus" in latest_meas:
-            p_val = _val("phosphorus")
-            if p_val is not None:
-                p_unit = (latest_meas["phosphorus"].normalized_unit or latest_meas["phosphorus"].original_unit or "").lower()
-                ctx_dict["available_phosphorus_kg_ha"] = round(p_val * 2.24, 1) if ("ppm" in p_unit or "mg/kg" in p_unit) else p_val
 
         if "available_potassium" in latest_meas:
             ctx_dict["available_potassium_kg_ha"] = _val("available_potassium")
-        elif "potassium" in latest_meas:
-            k_val = _val("potassium")
-            if k_val is not None:
-                k_unit = (latest_meas["potassium"].normalized_unit or latest_meas["potassium"].original_unit or "").lower()
-                ctx_dict["available_potassium_kg_ha"] = round(k_val * 2.24, 1) if ("ppm" in k_unit or "mg/kg" in k_unit) else k_val
         if "total_nitrogen" in latest_meas:
             ctx_dict["total_nitrogen_pct"] = _val("total_nitrogen")
 
@@ -1111,6 +1049,59 @@ async def evaluate_farm_advisory(
                 if getattr(profile.organic_carbon, "unit", "") == "g/kg" or soc_val > 10.0:
                     soc_val = round(soc_val / 10.0, 3)
                 ctx_dict["soil_organic_carbon_pct"] = soc_val
+
+    # Fuse confirmed water measurements if available
+    try:
+        from cropnet.services.api.app.models.water import WaterTestReportModel, WaterMeasurementModel
+
+        water_rows = (
+            db.query(WaterMeasurementModel)
+            .join(WaterTestReportModel, WaterMeasurementModel.report_id == WaterTestReportModel.id)
+            .filter(
+                WaterMeasurementModel.farm_id == str(farm_id),
+                WaterTestReportModel.review_status == "CONFIRMED",
+                WaterMeasurementModel.verification_status.in_(["FARMER_CONFIRMED", "FARMER_CORRECTED"]),
+            )
+            .order_by(WaterTestReportModel.confirmed_at.desc(), WaterMeasurementModel.created_at.desc())
+            .all()
+        )
+        if water_rows:
+            latest_w: Dict[str, Any] = {}
+            for w in water_rows:
+                if w.parameter_key not in latest_w:
+                    latest_w[w.parameter_key] = w
+
+            def _wval(k: str) -> Optional[float]:
+                m = latest_w.get(k)
+                if not m:
+                    return None
+                return m.farmer_corrected_value if m.farmer_corrected_value is not None else (
+                    m.normalized_value if m.normalized_value is not None else m.original_value
+                )
+
+            if ctx_dict.get("irrigation_water_ec_ds_m") is None and "electrical_conductivity" in latest_w:
+                ec_w = _wval("electrical_conductivity")
+                if ec_w is not None and 0.0 <= ec_w <= 25.0:
+                    ctx_dict["irrigation_water_ec_ds_m"] = ec_w
+                    ctx_dict["irrigation_water_salinity_tested"] = True
+            if ctx_dict.get("irrigation_water_boron_mg_l") is None and "boron" in latest_w:
+                b_w = _wval("boron")
+                if b_w is not None and 0.0 <= b_w <= 50.0:
+                    ctx_dict["irrigation_water_boron_mg_l"] = b_w
+            if ctx_dict.get("irrigation_water_sar") is None and "sar" in latest_w:
+                sar_w = _wval("sar")
+                if sar_w is not None and 0.0 <= sar_w <= 100.0:
+                    ctx_dict["irrigation_water_sar"] = sar_w
+            if ctx_dict.get("irrigation_water_rsc_meq_l") is None and "rsc" in latest_w:
+                rsc_w = _wval("rsc")
+                if rsc_w is not None and 0.0 <= rsc_w <= 50.0:
+                    ctx_dict["irrigation_water_rsc_meq_l"] = rsc_w
+            if ctx_dict.get("irrigation_water_ph") is None and "ph" in latest_w:
+                ph_w = _wval("ph")
+                if ph_w is not None and 3.0 <= ph_w <= 11.0:
+                    ctx_dict["irrigation_water_ph"] = ph_w
+    except Exception as exc:
+        logger.warning("Failed to fuse confirmed water measurements for farm %s: %s", farm_id, exc)
 
     context_input = FarmContextInput(**ctx_dict)
     decision_engine = DeterministicDecisionEngine()

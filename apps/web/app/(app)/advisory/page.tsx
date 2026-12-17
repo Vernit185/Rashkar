@@ -1,26 +1,20 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  BookOpenText,
-  CheckCircle2,
   AlertCircle,
-  HelpCircle,
-  Loader2,
-  Sparkles,
-  ChevronRight,
-  ShieldCheck,
+  CheckCircle2,
   Languages,
-  RotateCcw,
-  Layers,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
   Sprout,
-  Send,
 } from "lucide-react";
-import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -29,41 +23,31 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useFarm } from "@/lib/farm-context";
-import { advisoryApi } from "@/lib/api/client";
+import { advisoryApi, cropsApi } from "@/lib/api/client";
 import type {
-  FarmEvaluationResponse,
-  CropEvaluationOutcome,
   AgriculturalExplanationResponse,
+  CropCatalogSummary,
+  FarmEvaluationResponse,
+  MaharashtraSeasonCalendar,
 } from "@/lib/api/types";
 
-const AVAILABLE_CROPS = [
-  { id: "sugarcane", name: "Sugarcane", marathi: "ऊस", category: "Cash Crop" },
-  { id: "soybean", name: "Soybean", marathi: "सोयाबीन", category: "Oilseed" },
-  { id: "tomato", name: "Tomato", marathi: "टोमॅटो", category: "Vegetable" },
-  { id: "onion", name: "Onion", marathi: "कांदा", category: "Vegetable" },
-  { id: "wheat", name: "Wheat", marathi: "गहू", category: "Cereal" },
-  { id: "cotton", name: "Cotton", marathi: "कापूस", category: "Cash Crop" },
-  { id: "grapes", name: "Grapes", marathi: "द्राक्षे", category: "Horticulture" },
-  { id: "pomegranate", name: "Pomegranate", marathi: "डाळिंब", category: "Horticulture" },
-  { id: "chickpea", name: "Gram / Chickpea", marathi: "हरभरा", category: "Pulse" },
-];
-
-const SEASONS = [
+const DEFAULT_SEASONS = [
   { id: "Kharif", label: "Kharif (Monsoon: Jun – Oct)" },
   { id: "Rabi", label: "Rabi (Winter: Oct – Feb)" },
-  { id: "Summer", label: "Summer / Zaid (Hot: Mar – May)" },
+  { id: "Summer", label: "Summer / Zaid (Mar – May)" },
+  { id: "Annual", label: "Annual / Perennial Horticulture" },
 ];
 
 export default function AdvisoryPage() {
   const { selectedFarm, farms, selectedFarmId, setSelectedFarmId } = useFarm();
   const activeFarm = farms.find((f) => f.id === selectedFarmId) || selectedFarm || farms[0];
 
+  const [catalogCrops, setCatalogCrops] = useState<CropCatalogSummary[]>([]);
+  const [seasonOptions, setSeasonOptions] = useState(DEFAULT_SEASONS);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+
   const [selectedSeason, setSelectedSeason] = useState("Kharif");
-  const [selectedCropIds, setSelectedCropIds] = useState<string[]>([
-    "sugarcane",
-    "soybean",
-    "tomato",
-  ]);
+  const [selectedCropIds, setSelectedCropIds] = useState<string[]>([]);
   const [language, setLanguage] = useState<"en" | "mr">("en");
 
   // Advisory execution state
@@ -77,12 +61,45 @@ export default function AdvisoryPage() {
   const [followupAnswers, setFollowupAnswers] = useState<Record<string, any>>({});
   const [submittingFollowup, setSubmittingFollowup] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    async function loadMeta() {
+      try {
+        setLoadingCatalog(true);
+        const [cropsRes, seasonsRes] = await Promise.allSettled([
+          cropsApi.list(),
+          cropsApi.seasons(),
+        ]);
+        if (!active) return;
+
+        if (cropsRes.status === "fulfilled" && Array.isArray(cropsRes.value)) {
+          setCatalogCrops(cropsRes.value);
+          if (cropsRes.value.length > 0 && selectedCropIds.length === 0) {
+            setSelectedCropIds(cropsRes.value.slice(0, 3).map((c) => c.id));
+          }
+        }
+        if (seasonsRes.status === "fulfilled" && Array.isArray(seasonsRes.value) && seasonsRes.value.length > 0) {
+          const mapped = seasonsRes.value.map((s: MaharashtraSeasonCalendar) => ({
+            id: s.season_name,
+            label: `${s.season_name} (${s.period_months})`,
+          }));
+          setSeasonOptions(mapped);
+          setSelectedSeason((prev) => mapped.some((m) => m.id === prev) ? prev : mapped[0].id);
+        }
+      } finally {
+        if (active) setLoadingCatalog(false);
+      }
+    }
+    loadMeta();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const toggleCrop = (cropId: string) => {
     setSelectedCropIds((prev) =>
       prev.includes(cropId)
-        ? prev.length > 1
-          ? prev.filter((id) => id !== cropId)
-          : prev
+        ? prev.filter((id) => id !== cropId)
         : [...prev, cropId]
     );
   };
@@ -101,9 +118,9 @@ export default function AdvisoryPage() {
 
       const resp = await advisoryApi.evaluateFarm({
         farm_id: activeFarm.id,
-        taluka: activeFarm.taluka || "Baramati",
-        district: activeFarm.district || "Pune",
-        candidate_crops: selectedCropIds,
+        taluka: activeFarm.taluka || undefined,
+        district: activeFarm.district || undefined,
+        target_crops: selectedCropIds.length > 0 ? selectedCropIds : undefined,
         target_season: selectedSeason,
         language,
       });
@@ -120,6 +137,7 @@ export default function AdvisoryPage() {
     if (!decision) return;
     try {
       setLoadingExplanation(true);
+      setError(null);
       const res = await advisoryApi.explainDecision({
         decision_id: decision.decision_id,
         language,
@@ -149,9 +167,10 @@ export default function AdvisoryPage() {
         answers: followupAnswers,
       });
       setDecision(updated);
-      setExplanation(null); // reset explanation so farmer can regenerate with new outcome
+      setFollowupAnswers({});
+      setExplanation(null);
     } catch (err: any) {
-      setError(err?.message || "Failed to process diagnostic follow-up answers.");
+      setError(err?.message || "Invalid follow-up answer or re-evaluation failure.");
     } finally {
       setSubmittingFollowup(false);
     }
@@ -159,21 +178,44 @@ export default function AdvisoryPage() {
 
   const getDecisionBadge = (state: string) => {
     switch (state) {
-      case "RECOMMENDED":
-        return <Badge className="bg-leaf text-white border-0">Recommended</Badge>;
-      case "CONDITIONALLY_SUITABLE":
-        return <Badge className="bg-calm text-white border-0">Conditionally Suitable</Badge>;
+      case "VERIFIED_SUITABLE":
+        return <Badge className="bg-leaf text-white border-0">Verified Suitable</Badge>;
+      case "CONDITIONALLY_SUITABLE_PENDING_DATA":
+        return <Badge className="bg-calm text-white border-0">Conditionally Suitable (Pending Data / Constraints)</Badge>;
       case "REGIONAL_SCREENING_ONLY":
         return (
           <Badge className="bg-amber-100 text-amber-900 border-amber-300">
-            Regional Screening (Verification Needed)
+            Regional Screening Only
           </Badge>
         );
-      case "DISQUALIFIED":
-        return <Badge variant="destructive">Disqualified (Constraint Violated)</Badge>;
+      case "REQUIRES_REGIONAL_VALIDATION":
+        return (
+          <Badge className="bg-orange-100 text-orange-900 border-orange-300">
+            Requires Regional Validation
+          </Badge>
+        );
+      case "UNSUITABLE_VERIFIED_CONSTRAINT":
+        return <Badge variant="destructive">Unsuitable (Verified Constraint)</Badge>;
+      case "ABSTAIN_INSUFFICIENT_EVIDENCE":
+        return <Badge variant="outline" className="border-slate-400 text-slate-700">Abstain (Insufficient Evidence)</Badge>;
       default:
         return <Badge variant="outline">{state.replace(/_/g, " ")}</Badge>;
     }
+  };
+
+  const getConfidenceBadge = (conf?: string | null) => {
+    if (!conf) return null;
+    const labelMap: Record<string, string> = {
+      HIGH_VERIFIED: "Evidence: Tier-1 Verified",
+      MODERATE_CONDITIONAL: "Evidence: Tier-2 Conditional",
+      LOW_UNVERIFIED: "Evidence: Unverified / Low",
+      INSUFFICIENT: "Evidence: Insufficient",
+    };
+    return (
+      <Badge variant="outline" className="text-[10px] font-semibold">
+        {labelMap[conf] || `Evidence: ${conf}`}
+      </Badge>
+    );
   };
 
   return (
@@ -181,7 +223,7 @@ export default function AdvisoryPage() {
       <PageHeader
         eyebrow="Crop intelligence"
         title="Crop Advisory & Feasibility Assessment"
-        description="Deterministic agronomic suitability engine grounded in MPKV Rahuri rules, SoilGrids, and local water tables."
+        description="Deterministic agronomic suitability engine grounded in CropKnowledge records, soil intelligence, water compatibility, and regional verification."
         backHref="/"
         actions={
           <div className="flex items-center gap-2">
@@ -192,7 +234,6 @@ export default function AdvisoryPage() {
                 const nextLang = language === "en" ? "mr" : "en";
                 setLanguage(nextLang);
                 if (decision) {
-                  // Re-fetch explanation in selected language if already generated
                   advisoryApi
                     .explainDecision({ decision_id: decision.decision_id, language: nextLang })
                     .then((res) => setExplanation(res))
@@ -229,7 +270,7 @@ export default function AdvisoryPage() {
                 </h3>
                 {activeFarm?.taluka && (
                   <Badge variant="outline" className="text-xs">
-                    {activeFarm.taluka}, Pune
+                    {activeFarm.taluka}{activeFarm.district ? `, ${activeFarm.district}` : ""}
                   </Badge>
                 )}
               </div>
@@ -251,7 +292,7 @@ export default function AdvisoryPage() {
                   <SelectContent>
                     {farms.map((f) => (
                       <SelectItem key={f.id} value={f.id} className="text-xs">
-                        {f.name} ({f.taluka})
+                        {f.name} ({f.taluka || "Location unset"})
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -274,18 +315,20 @@ export default function AdvisoryPage() {
             <div>
               <span className="block text-[10px] uppercase font-bold text-muted/70">Irrigation</span>
               <strong className="text-ink capitalize">
-                {activeFarm?.irrigation_type || "Irrigated"}
+                {activeFarm?.irrigation_type || "Unspecified"}
               </strong>
             </div>
             <div>
               <span className="block text-[10px] uppercase font-bold text-muted/70">Water Source</span>
               <strong className="text-ink capitalize">
-                {activeFarm?.water_source || "Canal"}
+                {activeFarm?.water_source || "Unspecified"}
               </strong>
             </div>
             <div>
-              <span className="block text-[10px] uppercase font-bold text-muted/70">Soil Zone</span>
-              <strong className="text-ink">Deccan Plain Vertisol</strong>
+              <span className="block text-[10px] uppercase font-bold text-muted/70">Taluka</span>
+              <strong className="text-ink">
+                {activeFarm?.taluka || "Unspecified"}
+              </strong>
             </div>
           </div>
         </CardContent>
@@ -297,10 +340,10 @@ export default function AdvisoryPage() {
           <div>
             <h3 className="text-base font-extrabold text-ink">1. Select Target Cropping Season</h3>
             <p className="text-xs text-muted mt-0.5">
-              CropNet matches water budgets, temperature windows, and monsoon characteristics to the season.
+              CropNet enforces documented season compatibility and Maharashtra sowing windows.
             </p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-3">
-              {SEASONS.map((s) => (
+            <div className="mt-3 grid gap-3 sm:grid-cols-4">
+              {seasonOptions.map((s) => (
                 <button
                   key={s.id}
                   type="button"
@@ -320,43 +363,68 @@ export default function AdvisoryPage() {
           <div>
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-extrabold text-ink">2. Choose Candidate Crops to Evaluate</h3>
+                <h3 className="text-base font-extrabold text-ink">2. Choose Candidate Crops (or leave empty for Top-5 Ranking)</h3>
                 <p className="text-xs text-muted mt-0.5">
-                  Select one or multiple crops to test against soil, salinity, water tables, and climate limits.
+                  Loaded dynamically from verified backend CropKnowledge catalogue.
                 </p>
               </div>
-              <Badge variant="outline" className="text-xs">
-                {selectedCropIds.length} selected
-              </Badge>
+              <div className="flex items-center gap-2">
+                {selectedCropIds.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSelectedCropIds([])}
+                    className="text-xs h-7"
+                  >
+                    Evaluate All (Top 5)
+                  </Button>
+                )}
+                <Badge variant="outline" className="text-xs">
+                  {selectedCropIds.length === 0 ? "Auto Top-5" : `${selectedCropIds.length} selected`}
+                </Badge>
+              </div>
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              {AVAILABLE_CROPS.map((crop) => {
-                const isSelected = selectedCropIds.includes(crop.id);
-                return (
-                  <button
-                    key={crop.id}
-                    type="button"
-                    onClick={() => toggleCrop(crop.id)}
-                    className={`rounded-xl border px-3.5 py-2 text-xs font-bold transition-all flex items-center gap-2 ${
-                      isSelected
-                        ? "border-forest bg-forest text-white shadow-sm"
-                        : "border-line bg-canvas text-ink hover:border-leaf/40 hover:bg-white"
-                    }`}
-                  >
-                    <Sprout size={14} className={isSelected ? "text-white" : "text-leaf"} />
-                    <span>{crop.name}</span>
-                    <span className="text-[10px] opacity-75 font-normal">({crop.marathi})</span>
-                  </button>
-                );
-              })}
-            </div>
+            {loadingCatalog ? (
+              <div className="mt-3 flex items-center gap-2 text-xs text-muted">
+                <Loader2 size={14} className="animate-spin" /> Loading registered crops...
+              </div>
+            ) : catalogCrops.length === 0 ? (
+              <p className="mt-3 text-xs text-amber-800">
+                Crop catalogue unavailable; evaluation will default to backend supported crops.
+              </p>
+            ) : (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {catalogCrops.map((crop) => {
+                  const isSelected = selectedCropIds.includes(crop.id);
+                  return (
+                    <button
+                      key={crop.id}
+                      type="button"
+                      onClick={() => toggleCrop(crop.id)}
+                      className={`rounded-xl border px-3.5 py-2 text-xs font-bold transition-all flex items-center gap-2 ${
+                        isSelected
+                          ? "border-forest bg-forest text-white shadow-sm"
+                          : "border-line bg-canvas text-ink hover:border-leaf/40 hover:bg-white"
+                      }`}
+                    >
+                      <Sprout size={14} className={isSelected ? "text-white" : "text-leaf"} />
+                      <span>{crop.common_name}</span>
+                      {crop.marathi_name && (
+                        <span className="text-[10px] opacity-75 font-normal">({crop.marathi_name})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="pt-2">
             <Button
               onClick={handleRunEvaluation}
-              disabled={evaluating || !activeFarm || selectedCropIds.length === 0}
+              disabled={evaluating || !activeFarm}
               className="bg-forest hover:bg-forest/90 w-full sm:w-auto px-6"
             >
               {evaluating ? (
@@ -385,7 +453,7 @@ export default function AdvisoryPage() {
                 </Badge>
               </div>
               <p className="text-xs text-muted mt-0.5">
-                Deterministic output calculated for {decision.taluka_resolved || activeFarm?.taluka} ({decision.target_season} Season).
+                Deterministic output calculated for {decision.taluka_resolved || activeFarm?.taluka || "unspecified taluka"} ({decision.target_season || selectedSeason} Season).
               </p>
             </div>
 
@@ -413,7 +481,7 @@ export default function AdvisoryPage() {
                 className={`overflow-hidden border transition-all ${
                   crop.is_disqualified
                     ? "border-red-200 bg-red-50/20"
-                    : crop.decision_state === "RECOMMENDED"
+                    : crop.decision_state === "VERIFIED_SUITABLE"
                       ? "border-green-300 bg-[#f8fcf8]"
                       : "border-line bg-white"
                 }`}
@@ -423,6 +491,9 @@ export default function AdvisoryPage() {
                     <div className="flex items-start justify-between gap-2 pb-3 border-b border-line">
                       <div>
                         <h4 className="text-base font-extrabold text-ink flex items-center gap-2">
+                          {crop.suitability_rank != null && (
+                            <span className="text-xs font-black text-forest">#{crop.suitability_rank}</span>
+                          )}
                           {crop.common_name}
                           {crop.marathi_name && (
                             <span className="text-xs font-medium text-muted">
@@ -436,9 +507,16 @@ export default function AdvisoryPage() {
                       </div>
                     </div>
 
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap gap-1.5">
                       {getDecisionBadge(crop.decision_state)}
+                      {getConfidenceBadge(crop.evidence_confidence)}
                     </div>
+
+                    {crop.ranking_rationale && (
+                      <p className="mt-2 text-[11px] text-muted font-medium">
+                        {crop.ranking_rationale}
+                      </p>
+                    )}
 
                     {crop.limiting_factors.length > 0 && (
                       <div className="mt-3 space-y-1">
@@ -495,7 +573,7 @@ export default function AdvisoryPage() {
                       Resolve Decision Uncertainty (Follow-Up Questions)
                     </h3>
                     <p className="text-xs text-muted">
-                      Answering field drainage or soil depth questions allows the decision engine to confirm exact parcel suitability.
+                      Answering field drainage, soil depth, or salinity questions triggers deterministic re-evaluation.
                     </p>
                   </div>
                 </div>
@@ -503,7 +581,7 @@ export default function AdvisoryPage() {
                 <div className="mt-5 space-y-5">
                   {decision.follow_up_questions.map((q) => {
                     const qText = language === "mr" ? q.question_text_mr : q.question_text_en;
-                    const selectedAns = followupAnswers[q.target_parameter];
+                    const selectedAns = followupAnswers[q.target_parameter] ?? "";
                     return (
                       <div key={q.question_id} className="rounded-xl border border-line bg-white p-4">
                         <p className="text-xs font-bold text-ink">{qText}</p>
@@ -511,7 +589,7 @@ export default function AdvisoryPage() {
                           <p className="text-[11px] text-muted mt-0.5">{q.agronomic_rationale}</p>
                         )}
 
-                        {q.options && (
+                        {q.options && q.options.length > 0 ? (
                           <div className="mt-3 flex flex-wrap gap-2">
                             {q.options.map((opt) => {
                               const isChecked = selectedAns === opt;
@@ -530,6 +608,16 @@ export default function AdvisoryPage() {
                                 </button>
                               );
                             })}
+                          </div>
+                        ) : (
+                          <div className="mt-3">
+                            <Input
+                              type={q.question_type === "numeric" ? "number" : "text"}
+                              value={selectedAns}
+                              onChange={(e) => handleAnswerFollowup(q.target_parameter, e.target.value)}
+                              placeholder={`Enter ${q.target_parameter.replace(/_/g, " ")}`}
+                              className="max-w-sm text-xs"
+                            />
                           </div>
                         )}
                       </div>
@@ -571,7 +659,7 @@ export default function AdvisoryPage() {
                   </Badge>
                 </div>
 
-                {explanation.structured_card && (
+                {explanation.structured_card ? (
                   <div className="space-y-4">
                     <div className="rounded-xl border border-leaf/30 bg-[#f2f8f2] p-4 text-xs font-medium text-ink leading-relaxed">
                       <strong className="block text-forest text-sm font-bold mb-1">
@@ -624,10 +712,7 @@ export default function AdvisoryPage() {
                       </div>
                     )}
                   </div>
-                )}
-
-                {/* Raw Full Explanation Text */}
-                {!explanation.structured_card && (
+                ) : (
                   <div className="whitespace-pre-line text-xs text-ink/90 leading-relaxed font-sans bg-canvas p-4 rounded-xl border border-line">
                     {explanation.explanation_text}
                   </div>

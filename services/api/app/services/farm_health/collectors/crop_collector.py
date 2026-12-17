@@ -55,7 +55,9 @@ class CropCollector(BaseDomainCollector):
     def domain_name(self) -> str:
         return "crop_context"
 
-    def _find_latest_evaluation(self, farm_id: str) -> Optional[FarmEvaluationResponse]:
+    def _find_latest_evaluation(
+        self, farm_id: str, db: Optional[Session] = None
+    ) -> Optional[FarmEvaluationResponse]:
         # 1. Direct registry lookup
         if farm_id in _FARM_LATEST_EVALUATION:
             return _FARM_LATEST_EVALUATION[farm_id]
@@ -70,6 +72,21 @@ class CropCollector(BaseDomainCollector):
             matched.sort(key=lambda r: r.evaluated_at, reverse=True)
             return matched[0]
 
+        # 3. Persistent database lookup in FarmDecisionModel
+        if db is not None:
+            try:
+                from cropnet.services.api.app.models.soil_and_farm import FarmDecisionModel
+                model = (
+                    db.query(FarmDecisionModel)
+                    .filter(FarmDecisionModel.farm_id == str(farm_id))
+                    .order_by(FarmDecisionModel.created_at.desc())
+                    .first()
+                )
+                if model and model.decision_json:
+                    return FarmEvaluationResponse(**model.decision_json)
+            except Exception as exc:
+                logger.warning("Database lookup failed in CropCollector for farm %s: %s", farm_id, exc)
+
         return None
 
     def collect(
@@ -80,10 +97,10 @@ class CropCollector(BaseDomainCollector):
         **kwargs
     ) -> CropContextDomainSummary:
         farm_id = str(farm["id"])
-        taluka = farm.get("taluka", "Indapur")
+        taluka = farm.get("taluka")
         now = utc_now()
 
-        eval_resp = self._find_latest_evaluation(farm_id)
+        eval_resp = self._find_latest_evaluation(farm_id, db=db)
 
         # Case A: ZERO evaluations ever executed for this farm
         if not eval_resp:
@@ -114,10 +131,17 @@ class CropCollector(BaseDomainCollector):
         all_limiting_factors: List[str] = []
 
         for o in eval_resp.crop_outcomes:
-            # Extract irrigation guidance if present
             irr_guidance: Optional[str] = None
             if isinstance(o.irrigation_guidance, dict):
-                irr_guidance = o.irrigation_guidance.get("guidance") or o.irrigation_guidance.get("recommendation")
+                if o.irrigation_guidance.get("guidance") or o.irrigation_guidance.get("recommendation"):
+                    irr_guidance = o.irrigation_guidance.get("guidance") or o.irrigation_guidance.get("recommendation")
+                elif o.irrigation_guidance.get("rationale"):
+                    bahar = o.irrigation_guidance.get("recommended_bahar")
+                    irr_guidance = f"{bahar}: {o.irrigation_guidance['rationale']}" if bahar else o.irrigation_guidance["rationale"]
+                elif o.irrigation_guidance.get("management_strategy") == "DECOUPLED_FRAMEWORKS":
+                    icrisat_rule = (o.irrigation_guidance.get("icrisat_2010_framework") or {}).get("rule")
+                    mpkv_rule = (o.irrigation_guidance.get("mpkv_2023_framework") or {}).get("rule")
+                    irr_guidance = " | ".join(p for p in (icrisat_rule, mpkv_rule) if p) or o.irrigation_guidance.get("anti_blending_warning")
             elif isinstance(o.irrigation_guidance, str):
                 irr_guidance = o.irrigation_guidance
 

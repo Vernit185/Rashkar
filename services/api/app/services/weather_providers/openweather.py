@@ -12,7 +12,10 @@ from cropnet.services.api.app.schemas.weather import (
     FarmWeatherForecastResponse,
     SeasonalClimateSummary
 )
-from cropnet.services.api.app.services.weather_providers.base import WeatherDataProvider
+from cropnet.services.api.app.services.weather_providers.base import (
+    WeatherDataProvider,
+    WeatherProviderUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,26 +86,9 @@ class OpenWeatherProvider(WeatherDataProvider):
         data = self._execute_request("weather", {"lat": latitude, "lon": longitude})
 
         if not data:
-            # Fallback to realistic calibrated regional fixture for Maharashtra pilot
-            logger.info("Using representative observed weather fixture for (%s, %s)", latitude, longitude)
-            return CurrentWeatherObservation(
-                farm_id=farm_id,
-                source="OpenWeather (Simulated)",
-                data_type="observed",
-                observation_time=now,
-                retrieval_time=now,
-                temperature_c=26.5,
-                feels_like_c=27.0,
-                temperature_min_c=21.0,
-                temperature_max_c=31.5,
-                humidity_percent=55.0,
-                wind_speed_ms=3.2,
-                wind_direction_deg=240.0,
-                precipitation_mm=0.0,
-                weather_condition="Clouds",
-                weather_description="partly cloudy",
-                weather_icon="03d",
-                is_cached=False
+            raise WeatherProviderUnavailableError(
+                "OpenWeather",
+                f"Unable to retrieve live current weather for coordinates ({latitude}, {longitude}).",
             )
 
         main = data.get("main", {})
@@ -147,9 +133,10 @@ class OpenWeatherProvider(WeatherDataProvider):
         data = self._execute_request("forecast", {"lat": latitude, "lon": longitude})
 
         if not data or "list" not in data:
-            logger.info("Using representative forecast fixture for (%s, %s)", latitude, longitude)
-            # Create synthetic 5-day forecast fixture
-            return self._generate_forecast_fixture(farm_id, now)
+            raise WeatherProviderUnavailableError(
+                "OpenWeather",
+                f"Unable to retrieve live 5-day forecast for coordinates ({latitude}, {longitude}).",
+            )
 
         raw_points = data.get("list", [])
         hourly_points: List[WeatherForecastPoint] = []
@@ -210,55 +197,6 @@ class OpenWeatherProvider(WeatherDataProvider):
         return FarmWeatherForecastResponse(
             farm_id=farm_id,
             source="OpenWeather",
-            data_type="forecast",
-            retrieval_time=now,
-            forecast_period="5 days (3-hour resolution)",
-            daily_summaries=daily_summaries,
-            hourly_points=hourly_points,
-            is_cached=False
-        )
-
-    def _generate_forecast_fixture(self, farm_id: str, now: datetime) -> FarmWeatherForecastResponse:
-        """Synthetic fixture for offline tests or when API is unreachable."""
-        import datetime as dt_module
-        days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-        daily_summaries = []
-        hourly_points = []
-        for i in range(5):
-            cur_date = now + dt_module.timedelta(days=i)
-            d_str = cur_date.strftime("%Y-%m-%d")
-            d_name = cur_date.strftime("%A")
-            daily_summaries.append(DailyForecastSummary(
-                date=d_str,
-                day_name=d_name,
-                temp_min_c=19.5 + i * 0.4,
-                temp_max_c=31.0 + i * 0.3,
-                humidity_percent=52.0 - i * 1.5,
-                weather_condition="Clouds" if i % 2 == 0 else "Clear",
-                weather_description="scattered clouds" if i % 2 == 0 else "sunny clear sky",
-                weather_icon="03d" if i % 2 == 0 else "01d",
-                total_rain_mm=0.0 if i < 3 else 1.2,
-                max_pop_pct=10.0 if i < 3 else 35.0
-            ))
-            for h in [6, 12, 18]:
-                h_time = cur_date.replace(hour=h, minute=0, second=0)
-                hourly_points.append(WeatherForecastPoint(
-                    forecast_time=h_time,
-                    temperature_c=25.0 + (5.0 if h == 12 else 0.0),
-                    temp_min_c=20.0,
-                    temp_max_c=31.0,
-                    humidity_percent=55.0,
-                    wind_speed_ms=3.0,
-                    precipitation_probability_pct=15.0,
-                    precipitation_mm=0.0,
-                    weather_condition="Clear",
-                    weather_description="clear sky",
-                    weather_icon="01d"
-                ))
-
-        return FarmWeatherForecastResponse(
-            farm_id=farm_id,
-            source="OpenWeather (Simulated)",
             data_type="forecast",
             retrieval_time=now,
             forecast_period="5 days (3-hour resolution)",

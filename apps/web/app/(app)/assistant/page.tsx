@@ -35,10 +35,10 @@ interface ChatMessage {
 }
 
 const QUICK_PROMPTS = [
-  "Can I grow Sugarcane on my farm in Indapur?",
+  "Can I grow Sugarcane on my farm?",
   "How much irrigation does Chickpea need in Rabi season?",
-  "What fertilizer doses are recommended for Soybean by MPKV?",
-  "How do I manage Fusarium wilt in tomato?",
+  "Is Pomegranate suitable for my soil depth and drainage?",
+  "Compare Kharif Soybean and Cotton suitability for my parcel.",
   "What government subsidies apply for drip irrigation under PMKSY?",
 ];
 
@@ -93,32 +93,35 @@ export default function AssistantPage() {
       let activeDecisionId = decisionId;
 
       if (!activeDecisionId) {
-        const taluka =
-          selectedFarm?.taluka?.toLowerCase() ||
-          (selectedFarm?.district ? selectedFarm.district.toLowerCase() : "indapur");
-
         const queryLower = text.toLowerCase();
-        let crops = ["sugarcane", "soybean", "tomato", "chickpea"];
-        if (queryLower.includes("sugarcane") || queryLower.includes("ऊस")) crops = ["sugarcane"];
-        else if (queryLower.includes("soybean") || queryLower.includes("सोयाबीन")) crops = ["soybean"];
-        else if (queryLower.includes("tomato") || queryLower.includes("टोमॅटो")) crops = ["tomato"];
-        else if (queryLower.includes("chickpea") || queryLower.includes("हरभरा") || queryLower.includes("चना")) crops = ["chickpea"];
-        else if (queryLower.includes("wheat") || queryLower.includes("गहू")) crops = ["wheat"];
-        else if (queryLower.includes("cotton") || queryLower.includes("कापूस")) crops = ["cotton"];
+        const detectedCrops: string[] = [];
+        if (queryLower.includes("sugarcane") || queryLower.includes("ऊस")) detectedCrops.push("sugarcane");
+        if (queryLower.includes("soybean") || queryLower.includes("सोयाबीन")) detectedCrops.push("soybean");
+        if (queryLower.includes("chickpea") || queryLower.includes("हरभरा") || queryLower.includes("चना")) detectedCrops.push("chickpea");
+        if (queryLower.includes("wheat") || queryLower.includes("गहू")) detectedCrops.push("wheat");
+        if (queryLower.includes("cotton") || queryLower.includes("कापूस")) detectedCrops.push("cotton");
+        if (queryLower.includes("pomegranate") || queryLower.includes("डाळिंब")) detectedCrops.push("pomegranate");
+        if (queryLower.includes("sorghum") || queryLower.includes("jowar") || queryLower.includes("ज्वारी")) detectedCrops.push("sorghum");
+        if (queryLower.includes("bajra") || queryLower.includes("बाजरी")) detectedCrops.push("bajra");
+        if (queryLower.includes("groundnut") || queryLower.includes("peanut") || queryLower.includes("भुईमूग")) detectedCrops.push("groundnut");
+        if (queryLower.includes("maize") || queryLower.includes("corn") || queryLower.includes("मका")) detectedCrops.push("maize");
 
-        try {
-          const evalRes = await advisoryApi.evaluateFarm({
-            farm_id: selectedFarmId || undefined,
-            taluka,
-            season: "kharif",
-            candidate_crops: crops,
-            language,
-          });
-          activeDecisionId = evalRes.decision_id;
-          setDecisionId(evalRes.decision_id);
-        } catch (evalErr) {
-          console.warn("Farm evaluation step failed, continuing fallback:", evalErr);
-        }
+        let targetSeason: string | undefined = undefined;
+        if (queryLower.includes("rabi")) targetSeason = "rabi";
+        else if (queryLower.includes("kharif")) targetSeason = "kharif";
+        else if (queryLower.includes("summer") || queryLower.includes("zaid")) targetSeason = "summer";
+
+        const evalRes = await advisoryApi.evaluateFarm({
+          farm_id: selectedFarmId || undefined,
+          taluka: selectedFarm?.taluka || undefined,
+          district: selectedFarm?.district || undefined,
+          target_season: targetSeason,
+          target_crops: detectedCrops.length > 0 ? detectedCrops : undefined,
+          user_query: text,
+          language,
+        });
+        activeDecisionId = evalRes.decision_id;
+        setDecisionId(evalRes.decision_id);
       }
 
       const history = messages
@@ -128,10 +131,6 @@ export default function AssistantPage() {
           role: m.role,
           content: m.content,
         }));
-
-      if (!activeDecisionId) {
-        activeDecisionId = "fallback-consultation";
-      }
 
       const res: AgriculturalExplanationResponse = await advisoryApi.conversation({
         decision_id: activeDecisionId,
@@ -190,7 +189,7 @@ export default function AssistantPage() {
             </div>
             <p className="text-xs text-[#6b7280]">
               {selectedFarm
-                ? `Target Farm: ${selectedFarm.name} (${selectedFarm.taluka || "Indapur"}, ${selectedFarm.district || "Pune"})`
+                ? `Target Farm: ${selectedFarm.name}${selectedFarm.taluka ? ` (${selectedFarm.taluka}${selectedFarm.district ? `, ${selectedFarm.district}` : ""})` : ""}`
                 : "Select a farm or query directly for general Maharashtra agro-ecological advice"}
             </p>
           </div>

@@ -10,6 +10,9 @@ import type {
   SoilReportMeasurement,
   FarmHealthSnapshot,
   WaterSource,
+  WaterSourceCreatePayload,
+  WaterReportDetail,
+  WaterMeasurementInputPayload,
   WaterEvaluation,
   SatelliteObservation,
   SatelliteSyncResponse,
@@ -24,11 +27,14 @@ import type {
   FarmHeatRiskResponse,
   Crop,
   CropRequirement,
+  CropFullProfile,
+  MaharashtraSeasonCalendar,
   GovernmentScheme,
   SchemeFilters,
   SchemeAdminStatus,
   IncomeOpportunity,
   CropDecisionResponse,
+  FarmEvaluationRequest,
   FarmEvaluationResponse,
   AgriculturalExplanationResponse,
 } from "./types";
@@ -170,9 +176,10 @@ export const weatherApi = {
 
 export const soilApi = {
   getProfile: (farmId: string) => apiFetch<SoilProfile>(`/api/v1/farms/${farmId}/soil`),
-  analyse: (farmId: string, depth = "0-5cm") =>
-    apiFetch<SoilProfile>(`/api/v1/farms/${farmId}/soil/analyse?depth=${encodeURIComponent(depth)}`, {
+  analyse: (farmId: string, depth = "0-5cm", forceRefresh = false) =>
+    apiFetch<SoilProfile>(`/api/v1/farms/${farmId}/soil/analyse`, {
       method: "POST",
+      body: JSON.stringify({ depth, force_refresh: forceRefresh }),
     }),
   listReports: (farmId: string) => apiFetch<SoilTestReport[]>(`/api/v1/farms/${farmId}/soil-reports`),
   getReport: (farmId: string, reportId: string) =>
@@ -228,12 +235,44 @@ export const farmHealthApi = {
 
 export const waterApi = {
   listSources: (farmId: string) => apiFetch<WaterSource[]>(`/api/v1/farms/${farmId}/water/sources`),
-  createSource: (farmId: string, data: Partial<WaterSource>) =>
+  createSource: (farmId: string, data: WaterSourceCreatePayload) =>
     apiFetch<WaterSource>(`/api/v1/farms/${farmId}/water/sources`, {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  getEvaluation: (farmId: string) => apiFetch<WaterEvaluation>(`/api/v1/farms/${farmId}/water/evaluation`),
+  uploadReport: (farmId: string, file: File, waterSourceId?: string, laboratoryName?: string) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (waterSourceId) formData.append("water_source_id", waterSourceId);
+    if (laboratoryName) formData.append("laboratory_name", laboratoryName);
+    return apiUpload<WaterReportDetail>(`/api/v1/farms/${farmId}/water/reports/upload`, formData);
+  },
+  addManualMeasurements: (
+    farmId: string,
+    reportId: string,
+    measurements: WaterMeasurementInputPayload[]
+  ) =>
+    apiFetch<WaterReportDetail>(`/api/v1/farms/${farmId}/water/reports/${reportId}/measurements`, {
+      method: "POST",
+      body: JSON.stringify({ measurements }),
+    }),
+  confirmReport: (
+    farmId: string,
+    reportId: string,
+    payload?: {
+      corrections?: Array<{ measurement_id: string; farmer_corrected_value: number; farmer_notes?: string }>;
+      manual_measurements?: WaterMeasurementInputPayload[];
+      laboratory_name?: string;
+    }
+  ) =>
+    apiFetch<any>(`/api/v1/farms/${farmId}/water/reports/${reportId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(payload || { corrections: [], manual_measurements: [] }),
+    }),
+  getEvaluation: (farmId: string, waterSourceId?: string) => {
+    const qs = waterSourceId ? `?water_source_id=${encodeURIComponent(waterSourceId)}` : "";
+    return apiFetch<WaterEvaluation>(`/api/v1/farms/${farmId}/water/evaluation${qs}`);
+  },
 };
 
 export const satelliteApi = {
@@ -253,8 +292,9 @@ export const cropsApi = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<Crop[]>(`/api/v1/crops${qs}`);
   },
-  get: (id: string) => apiFetch<Crop>(`/api/v1/crops/${id}`),
+  get: (id: string) => apiFetch<CropFullProfile>(`/api/v1/crops/${id}`),
   getRequirements: (id: string) => apiFetch<CropRequirement>(`/api/v1/crops/${id}/requirements`),
+  seasons: () => apiFetch<MaharashtraSeasonCalendar[]>("/api/v1/agriculture/seasons"),
 };
 
 export const cropDoctorApi = {
@@ -339,7 +379,7 @@ export const incomeApi = {
 };
 
 export const advisoryApi = {
-  evaluateFarm: (data: any) =>
+  evaluateFarm: (data: FarmEvaluationRequest) =>
     apiFetch<FarmEvaluationResponse>("/api/v1/agriculture/evaluate-farm", {
       method: "POST",
       body: JSON.stringify(data),

@@ -45,7 +45,7 @@ def test_alembic_head_count_and_current_revision():
     heads = script.get_heads()
 
     assert len(heads) == 1, f"Expected exactly 1 alembic head, found {len(heads)}: {heads}"
-    assert heads[0] in ("007_water_and_satellite", "008_isolate_synthetic_satellite_qa", "009_government_schemes"), f"Expected head to be 007, 008, or 009, got {heads[0]}"
+    assert heads[0] in ("010_rashkar_tables", "011_stabilization_schema_fixes"), f"Expected latest head 011_stabilization_schema_fixes, got {heads[0]}"
 
 
 def test_upgrade_from_migration_006_to_007_and_column_verification():

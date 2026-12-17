@@ -422,11 +422,74 @@ def client(test_db):
 # ------------------------------------------------------------------------------
 # Test 1: Pilot Farm Multi-Domain Provenance Integrity
 # ------------------------------------------------------------------------------
-def test_pilot_farm_multi_domain_provenance(client):
+def test_pilot_farm_multi_domain_provenance(client, monkeypatch):
     """
     Verifies Baramati pilot farm returns authentic data across all 5 domains
     with strict provenance labels and zero manufactured defaults.
     """
+    from datetime import datetime, timedelta, timezone
+    from cropnet.services.api.app.schemas.weather import (
+        CurrentWeatherObservation,
+        DailyForecastSummary,
+        FarmWeatherForecastResponse,
+    )
+    from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
+    from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
+    from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
+
+    def _mock_current(self, farm_id, latitude, longitude):
+        now = datetime.now(timezone.utc)
+        return CurrentWeatherObservation(
+            farm_id=farm_id,
+            observation_time=now,
+            retrieval_time=now,
+            source="OpenWeather",
+            temperature_c=28.4,
+            feels_like_c=29.0,
+            temperature_min_c=22.0,
+            temperature_max_c=31.0,
+            humidity_percent=48.0,
+            wind_speed_ms=3.1,
+            precipitation_mm=0.0,
+            weather_condition="Clear",
+            weather_description="clear sky",
+            weather_icon="01d",
+            is_cached=False,
+            data_freshness="live",
+        )
+
+    def _mock_forecast(self, farm_id, latitude, longitude):
+        now = datetime.now(timezone.utc)
+        return FarmWeatherForecastResponse(
+            farm_id=farm_id,
+            retrieval_time=now,
+            source="OpenWeather",
+            daily_summaries=[
+                DailyForecastSummary(
+                    date=(now + timedelta(days=i)).strftime("%Y-%m-%d"),
+                    day_name=(now + timedelta(days=i)).strftime("%A"),
+                    temp_min_c=20.0,
+                    temp_max_c=32.0,
+                    humidity_percent=50.0,
+                    weather_condition="Clear",
+                    weather_description="clear sky",
+                    weather_icon="01d",
+                    total_rain_mm=0.0,
+                    max_pop_pct=0.0,
+                )
+                for i in range(5)
+            ],
+            hourly_points=[],
+            data_freshness="live",
+        )
+
+    def _offline(*args, **kwargs):
+        raise WeatherProviderUnavailableError("NASA POWER disabled for deterministic DB fixture test")
+
+    monkeypatch.setattr(OpenWeatherProvider, "get_current_weather", _mock_current)
+    monkeypatch.setattr(OpenWeatherProvider, "get_forecast", _mock_forecast)
+    monkeypatch.setattr(NASAPowerProvider, "get_climate_summary", _offline)
+
     resp = client.get(f"/api/v1/farms/{PILOT_FARM_ID}/health-snapshot?force_refresh=true")
     if resp.status_code != 200:
         print("ERROR BODY:", resp.text)
@@ -494,11 +557,22 @@ def test_pilot_farm_multi_domain_provenance(client):
 # ------------------------------------------------------------------------------
 # Test 2: Clean NOT_AVAILABLE Handling on Brand New Parcels
 # ------------------------------------------------------------------------------
-def test_brand_new_farm_clean_not_available_states(client):
+def test_brand_new_farm_clean_not_available_states(client, monkeypatch):
     """
     Verifies that unconfigured parcels return explicit NOT_AVAILABLE states
     with clean null values, strictly forbidding synthetic defaults.
     """
+    from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
+    from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
+    from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
+
+    def _offline(*args, **kwargs):
+        raise WeatherProviderUnavailableError("External weather API offline")
+
+    monkeypatch.setattr(OpenWeatherProvider, "get_current_weather", _offline)
+    monkeypatch.setattr(OpenWeatherProvider, "get_forecast", _offline)
+    monkeypatch.setattr(NASAPowerProvider, "get_climate_summary", _offline)
+
     resp = client.get(f"/api/v1/farms/{EMPTY_FARM_ID}/health-snapshot?force_refresh=true")
     assert resp.status_code == 200
     data = resp.json()

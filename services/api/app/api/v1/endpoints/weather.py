@@ -12,6 +12,7 @@ from cropnet.services.api.app.schemas.weather import (
     SeasonalClimateSummary,
     HistoricalWeatherRecord
 )
+from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
 from cropnet.services.api.app.services.weather_service import WeatherService
 from cropnet.services.api.app.api.v1.endpoints.farms import _get_farm_and_verify_owner
 
@@ -28,11 +29,17 @@ async def get_farm_current_weather(
 ):
     """
     Retrieve real-time observed meteorological data for the farm centroid.
-    - Caches observations for 20 minutes to prevent redundant external API hits.
-    - Enforces farm ownership authorization.
     """
     farm = _get_farm_and_verify_owner(farm_id, current_user, db)
-    return weather_service.get_current_weather(farm, db=db, force_refresh=force_refresh)
+    try:
+        return weather_service.get_current_weather(farm, db=db, force_refresh=force_refresh)
+    except WeatherProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"availability_state": "PROVIDER_UNAVAILABLE", "provider": exc.provider, "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
 @router.get("/forecast", response_model=FarmWeatherForecastResponse)
@@ -44,12 +51,17 @@ async def get_farm_weather_forecast(
 ):
     """
     Retrieve 5-day / 3-hour meteorological forecast for the farm centroid.
-    - Caches forecast for 3 hours.
-    - Provides aggregated daily summaries and granular hourly points.
-    - Enforces farm ownership authorization.
     """
     farm = _get_farm_and_verify_owner(farm_id, current_user, db)
-    return weather_service.get_forecast(farm, db=db, force_refresh=force_refresh)
+    try:
+        return weather_service.get_forecast(farm, db=db, force_refresh=force_refresh)
+    except WeatherProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"availability_state": "PROVIDER_UNAVAILABLE", "provider": exc.provider, "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
 
 @router.get("/history", response_model=List[HistoricalWeatherRecord])
@@ -61,7 +73,6 @@ async def get_farm_weather_history(
 ):
     """
     Retrieve historical weather observation snapshots stored for this farm.
-    - Enforces farm ownership authorization.
     """
     _get_farm_and_verify_owner(farm_id, current_user, db)
     return weather_service.get_weather_history(str(farm_id), db=db, limit=limit)
@@ -76,9 +87,14 @@ async def get_farm_climate_summary(
 ):
     """
     Retrieve 30-year agro-climate summary and seasonal indicators from NASA POWER.
-    - Caches normals for 30 days.
-    - Provides monthly rainfall mm, temperature trends, and seasonal stress indicators.
-    - Enforces farm ownership authorization.
     """
     farm = _get_farm_and_verify_owner(farm_id, current_user, db)
-    return weather_service.get_climate_summary(farm, db=db, force_refresh=force_refresh)
+    try:
+        return weather_service.get_climate_summary(farm, db=db, force_refresh=force_refresh)
+    except WeatherProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"availability_state": "PROVIDER_UNAVAILABLE", "provider": exc.provider, "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))

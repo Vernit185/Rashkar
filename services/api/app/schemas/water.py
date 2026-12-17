@@ -301,6 +301,19 @@ class WaterMeasurementCorrectionRequest(BaseModel):
     farmer_notes: Optional[str] = None
 
 
+class WaterMeasurementInput(BaseModel):
+    """Manually supplied laboratory water measurement for farmer confirmation."""
+    parameter_key: str
+    original_value: float
+    original_unit: str
+    original_parameter_name: Optional[str] = None
+    analytical_method: Optional[str] = None
+
+
+class WaterReportManualMeasurementsRequest(BaseModel):
+    measurements: List[WaterMeasurementInput] = Field(..., min_length=1)
+
+
 # --- Calculated Indicators (SAR, RSC) ---
 
 class WaterCalculatedIndicators(BaseModel):
@@ -355,6 +368,7 @@ class WaterReportDetail(BaseModel):
 
 class WaterReportConfirmRequest(BaseModel):
     corrections: List[WaterMeasurementCorrectionRequest] = Field(default_factory=list)
+    manual_measurements: List[WaterMeasurementInput] = Field(default_factory=list)
     laboratory_name: Optional[str] = None
     report_date: Optional[datetime] = None
     sample_collection_date: Optional[datetime] = None

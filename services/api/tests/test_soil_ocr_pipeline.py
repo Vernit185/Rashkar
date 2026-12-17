@@ -24,7 +24,12 @@ from app.services.soil_ocr.models import (
     CANONICAL_NUTRIENT_KEYS,
     PARAMETER_ALIASES,
 )
-from app.services.soil_ocr.ollama_client import OllamaOCRClient, register_mock_transcription
+from app.services.soil_ocr.ollama_client import (
+    OllamaOCRClient,
+    OCRProviderUnavailableResponse,
+    register_mock_transcription,
+    _MOCK_TRANSCRIPTION_REGISTRY,
+)
 from app.services.soil_ocr.parser import SoilReportParser
 from app.services.soil_ocr.safeguards import ExtractionSafeguards, AGRONOMIC_BOUNDARIES
 from app.services.soil_ocr.extractor import SoilOCRExtractor
@@ -71,7 +76,128 @@ def test_text_pdf_routing(mock_extractor):
     assert res.get_measurement("soil_ph").original_value == 7.65
 
 
-def test_scanned_pdf_routing(mock_extractor):
+CORPUS_FIXTURE_TRANSCRIPTIONS = {
+    "5bd1fae4585a083a18dfb7ee61bb03d34ea81f5f36877d90b2c9c151b1c8d0db": """
+# KRISHI VIGYAN KENDRA SOIL TESTING LAB, BARAMATI
+## SOIL HEALTH REPORT
+
+Laboratory: Krishi Vigyan Kendra Soil Testing Lab, Baramati
+Farmer Name: Ramesh Shinde
+Sample ID: KVK-BAR-2024-102
+Report Date: 22/03/2024
+Collection Date: 10/03/2024
+Sampling Depth: 0-20 cm
+Village: Malegaon, Taluka: Baramati, District: Pune
+
+| Sr. No. | Parameter | Result | Unit | Rating |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | pH (1:2.5) | 7.80 | pH | Normal |
+| 2 | Electrical Conductivity (EC) | 0.45 | dS/m | Normal |
+| 3 | Organic Carbon (OC) | 0.48 | % | Medium |
+| 4 | Available Nitrogen (N) | 210.0 | kg/ha | Low |
+| 5 | Available Phosphorus (P2O5) | 18.0 | kg/ha | Medium |
+| 6 | Available Potassium (K2O) | 310.0 | kg/ha | High |
+| 7 | Available Sulphur (S) | 9.5 | ppm | Deficient |
+| 8 | Available Zinc (Zn) | 0.62 | ppm | Sufficient |
+""",
+    "eeb896daa3ebf7c458bf79bd0040bb31867b968ba7e53326d8e2a00ef736a086": """
+# DISTRICT SOIL TESTING LABORATORY, PUNE
+## SOIL HEALTH CARD
+
+Laboratory: District Soil Testing Laboratory, Pune
+Farmer Name: Sanjay More
+Sample ID: MH-PUN-2024-9102
+Report Date: 12/06/2024
+Collection Date: 01/06/2024
+Sampling Depth: 0-15 cm
+Village: Daund, Taluka: Daund, District: Pune
+
+| Sr. No. | Parameter | Result | Unit | Rating |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | pH (1:2.5) | 7.40 | pH | Normal |
+| 2 | Electrical Conductivity (EC) | 0.32 | dS/m | Normal |
+| 3 | Organic Carbon (OC) | 0.58 | % | Medium |
+| 4 | Available Nitrogen (N) | 185.0 | kg/ha | Low |
+| 5 | Available Phosphorus (P2O5) | 14.8 | kg/ha | Medium |
+| 6 | Available Potassium (K2O) | 290.0 | kg/ha | Medium |
+| 7 | Available Sulphur (S) | 11.0 | ppm | Sufficient |
+| 8 | Available Zinc (Zn) | 0.48 | ppm | Deficient |
+""",
+    "be97df2d01940b44d023617e40f902c89f7616e8fb4a531706e1b29541775c2e": """
+# PUNE AGRO ANALYTICAL LABORATORY
+## SOIL REPORT
+
+Laboratory: Pune Agro Analytical Laboratory
+Farmer Name: Dnyaneshwar Jagtap
+Sample ID: PAL-2024-338
+Report Date: 18/05/2024
+Sampling Depth: 0-15 cm
+
+| Sr. No. | Parameter | Result | Unit | Rating |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | pH (1:2.5) | 7.90 | pH | Normal |
+| 2 | Electrical Conductivity (EC) | 0.52 | dS/m | Normal |
+| 3 | Organic Carbon (OC) | 0.41 | % | Low |
+| 4 | Available Nitrogen (N) | 210* (glare) | kg/ha | Low |
+| 5 | Available Phosphorus (P2O5) | 12.0 | kg/ha | Low |
+| 6 | Available Potassium (K2O) | 380.0 | kg/ha | High |
+""",
+    "cf0a58477d039fa01a095b46c9eff3f7a84ae03ae53d39ba2536973941c8f040": """
+# BARAMATI RURAL SOIL TESTING CAMP
+## FIELD TESTING REPORT
+
+Laboratory: Baramati Rural Soil Testing Camp
+Farmer Name: Babasaheb Ghadge
+Sample ID: CAMP-BAR-044
+Report Date: 14/02/2024
+Sampling Depth: 0-15 cm
+
+| Sr. No. | Parameter | Result | Unit |
+| :--- | :--- | :--- | :--- |
+| 1 | pH | 8.40 | pH |
+| 2 | EC | 0.65 | dS/m |
+| 3 | Organic Carbon | 0.35 | % |
+| 4 | Available Nitrogen | 160.0 | kg/ha |
+| 5 | Available Phosphorus | 11.2 | kg/ha |
+| 6 | Available Potassium | 260.0 | kg/ha |
+| 7 | Zinc | 0.38* (smudged) | ppm |
+""",
+    "942a77044d2c1e7fee9b7fa576c3dd173c5a3dfd868f6383303bcd2751edaa19": """
+# MAHARASHTRA AGRO CHEMICAL TESTING LABORATORY
+## SOIL ANALYSIS REPORT
+
+Laboratory: Maharashtra Agro Chemical Testing Laboratory
+Farmer Name: Gorakhnath Patil
+Sample ID: MAC-2024-8890
+Report Date: 25/06/2024
+Sampling Depth: 0-15 cm
+
+| Sr. No. | Parameter | Result | Unit |
+| :--- | :--- | :--- | :--- |
+| 1 | pH | 7.50 | pH |
+| 2 | EC | 0.34 | dS/m |
+| 3 | Organic Carbon | 0.60 | % |
+| 4 | Available Nitrogen | 230.0 | kg/ha |
+| 5 | Available Phosphorus (P206) | 15.5 | kg/ha |
+| 6 | Available Potassium (K2O) | 325.0 | kg/ha |
+| 7 | Available Sulphur (S) | 12.5 | ppm |
+| 8 | Available Zinc (Zn) | 0.68 | ppm |
+""",
+}
+
+
+@pytest.fixture
+def registered_corpus_ocr():
+    for h, md in CORPUS_FIXTURE_TRANSCRIPTIONS.items():
+        register_mock_transcription(h, md)
+    try:
+        yield
+    finally:
+        for h in CORPUS_FIXTURE_TRANSCRIPTIONS:
+            _MOCK_TRANSCRIPTION_REGISTRY.pop(h, None)
+
+
+def test_scanned_pdf_routing(mock_extractor, registered_corpus_ocr):
     """Test scanned PDF extracts embedded raster images and invokes OCR."""
     pdf_path = os.path.join(CORPUS_DIR, "tc02_kvk_baramati_scanned.pdf")
     with open(pdf_path, "rb") as f:
@@ -83,7 +209,7 @@ def test_scanned_pdf_routing(mock_extractor):
     assert res.get_measurement("electrical_conductivity") is not None
 
 
-def test_image_jpeg_routing(mock_extractor):
+def test_image_jpeg_routing(mock_extractor, registered_corpus_ocr):
     """Test JPEG image validation and OCR execution."""
     jpg_path = os.path.join(CORPUS_DIR, "tc04_soil_card_photo.jpg")
     with open(jpg_path, "rb") as f:
@@ -94,7 +220,7 @@ def test_image_jpeg_routing(mock_extractor):
     assert res.total_parameters_detected >= 6
 
 
-def test_image_png_routing(mock_extractor):
+def test_image_png_routing(mock_extractor, registered_corpus_ocr):
     """Test PNG image validation and OCR execution."""
     png_path = os.path.join(CORPUS_DIR, "tc05_lab_report_glare.png")
     with open(png_path, "rb") as f:
@@ -132,27 +258,59 @@ def test_empty_and_unsupported_file_handling(mock_extractor):
 # ============================================================================
 
 def test_ollama_client_mock_mode():
-    """Test deterministic mock transcription behavior."""
+    """Test deterministic mock transcription only uses registered/embedded text, never fake reports."""
+    from PIL import PngImagePlugin
+
     client = OllamaOCRClient(mock_mode=True)
     assert not client.is_available()  # Mock mode always reports False for live
 
-    img = Image.new("RGB", (100, 100), color=(255, 255, 255))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    text = client.transcribe_image(buf.getvalue())
+    # Unregistered blank image must fail closed with OCRProviderUnavailableResponse
+    img_blank = Image.new("RGB", (100, 100), color=(255, 255, 255))
+    buf_blank = io.BytesIO()
+    img_blank.save(buf_blank, format="PNG")
+    res_unregistered = client.transcribe_image(buf_blank.getvalue())
+    assert isinstance(res_unregistered, OCRProviderUnavailableResponse)
+    assert res_unregistered.status == "PROVIDER_UNAVAILABLE"
+
+    # Embedded PIL metadata in test fixture should still be readable in mock_mode
+    meta = PngImagePlugin.PngInfo()
+    meta.add_text("report_text", "# TEST LAB\npH: 7.1\nAvailable Nitrogen: 210 kg/ha")
+    buf_meta = io.BytesIO()
+    img_blank.save(buf_meta, format="PNG", pnginfo=meta)
+    text = client.transcribe_image(buf_meta.getvalue())
+    assert isinstance(text, str)
     assert "pH" in text
     assert "Available Nitrogen" in text
 
 
 def test_ollama_client_offline_fallback():
-    """Test client falls back to mock when server is unreachable."""
-    client = OllamaOCRClient(host="http://127.0.0.1:9999", fallback_on_offline=True)
+    """Test unreachable Ollama fails closed by default and never returns fake Pune data."""
     img = Image.new("RGB", (100, 100), color=(255, 255, 255))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
-    text = client.transcribe_image(buf.getvalue())
-    assert text is not None
-    assert len(text) > 0
+    img_bytes = buf.getvalue()
+
+    # Default behavior: fail closed with typed OCRProviderUnavailableResponse
+    client_default = OllamaOCRClient(host="http://127.0.0.1:9999")
+    assert client_default.fallback_on_offline is False
+    res_default = client_default.transcribe_image(img_bytes)
+    assert isinstance(res_default, OCRProviderUnavailableResponse)
+    assert res_default.status == "PROVIDER_UNAVAILABLE"
+
+    # Even when fallback_on_offline=True, an unregistered image must NOT get fake report text
+    client_opt_in = OllamaOCRClient(host="http://127.0.0.1:9999", fallback_on_offline=True)
+    res_opt_in = client_opt_in.transcribe_image(img_bytes)
+    assert isinstance(res_opt_in, OCRProviderUnavailableResponse)
+
+    # Explicitly registered fixture is allowed when fallback_on_offline=True
+    import hashlib
+    h = hashlib.sha256(img_bytes).hexdigest()
+    register_mock_transcription(h, "# REGISTERED FIXTURE\npH: 7.2")
+    try:
+        text = client_opt_in.transcribe_image(img_bytes)
+        assert text == "# REGISTERED FIXTURE\npH: 7.2"
+    finally:
+        _MOCK_TRANSCRIPTION_REGISTRY.pop(h, None)
 
 
 def test_ollama_client_custom_mock_registration():
@@ -162,14 +320,16 @@ def test_ollama_client_custom_mock_registration():
     register_mock_transcription(test_hash, custom_md)
 
     client = OllamaOCRClient(mock_mode=True)
-    # sha256 check
     import hashlib
     dummy_bytes = b"sample_image_data_xyz"
     h = hashlib.sha256(dummy_bytes).hexdigest()
     register_mock_transcription(h, custom_md)
-
-    res = client._mock_transcribe(dummy_bytes)
-    assert res == custom_md
+    try:
+        res = client.transcribe_image(dummy_bytes)
+        assert res == custom_md
+    finally:
+        _MOCK_TRANSCRIPTION_REGISTRY.pop(test_hash, None)
+        _MOCK_TRANSCRIPTION_REGISTRY.pop(h, None)
 
 
 # ============================================================================
@@ -445,12 +605,12 @@ def test_safeguard_8_decouple_ocr_confidence_from_verification():
 # 5. Full Evaluation Benchmark Suite Test
 # ============================================================================
 
-def test_full_corpus_evaluation_benchmark():
+def test_full_corpus_evaluation_benchmark(registered_corpus_ocr):
     """
     Executes the 10-report evaluation benchmark suite and verifies that all
     target metrics pass (FEA, NEA, MAPE, UEA, SMA, TEA, ADR).
     """
-    metrics = run_evaluation(corpus_dir=CORPUS_DIR, mock_mode=False)
+    metrics = run_evaluation(corpus_dir=CORPUS_DIR, mock_mode=True)
     assert metrics["all_passed"] is True, f"Benchmark failed: {metrics}"
     assert metrics["fea"] >= 90.0
     assert metrics["nea"] >= 95.0

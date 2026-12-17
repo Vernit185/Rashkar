@@ -303,17 +303,21 @@ AGRONOMIC INTEGRITY & ANTI-HALLUCINATION SAFEGUARDS:
             # Filter evidence to relevant domains to prevent token bloat
             compact_evidence = {}
             if domain in ("soil_inquiry", "crop_assessment", "cross_domain_inquiry"):
-                if "soil" in farm_context:
-                    compact_evidence["soil"] = farm_context["soil"]
+                soil_ev = farm_context.get("soil_intelligence") or farm_context.get("soil")
+                if soil_ev:
+                    compact_evidence["soil_intelligence"] = soil_ev
             if domain in ("weather_inquiry", "cross_domain_inquiry"):
-                if "weather" in farm_context:
-                    compact_evidence["weather"] = farm_context["weather"]
+                wx_ev = farm_context.get("weather_intelligence") or farm_context.get("weather")
+                if wx_ev:
+                    compact_evidence["weather_intelligence"] = wx_ev
             if domain in ("satellite_inquiry", "cross_domain_inquiry"):
-                if "satellite" in farm_context:
-                    compact_evidence["satellite"] = farm_context["satellite"]
+                sat_ev = farm_context.get("satellite_intelligence") or farm_context.get("satellite")
+                if sat_ev:
+                    compact_evidence["satellite_intelligence"] = sat_ev
             if domain in ("water_inquiry", "cross_domain_inquiry"):
-                if "water" in farm_context:
-                    compact_evidence["water"] = farm_context["water"]
+                wat_ev = farm_context.get("water_intelligence") or farm_context.get("water")
+                if wat_ev:
+                    compact_evidence["water_intelligence"] = wat_ev
 
             if not compact_evidence:
                 compact_evidence = farm_context

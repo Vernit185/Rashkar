@@ -11,9 +11,6 @@ from typing import List, Dict, Any, Tuple
 from cropnet.services.api.app.schemas.agriculture_intelligence import FarmContextInput, SoilDataProvenance
 
 
-PILOT_TALUKAS = {"baramati", "indapur", "maval", "mulshi"}
-
-
 class ValidationResult:
     def __init__(self):
         self.is_valid: bool = True
@@ -47,15 +44,9 @@ class FarmContextValidator:
             res.warnings.append("Context is 100% empty. Mandatory abstention triggered.")
             return res
 
-        # 2. Taluka Normalization & Validation
-        if ctx.taluka:
-            clean_taluka = ctx.taluka.strip().lower()
-            res.resolved_taluka = clean_taluka
-            if clean_taluka not in PILOT_TALUKAS:
-                res.warnings.append(
-                    f"Taluka '{ctx.taluka}' is outside the 4 pilot talukas (Baramati, Indapur, Maval, Mulshi). "
-                    "Rules will evaluate under unverified regional conditions."
-                )
+        # 2. Taluka Normalization & Validation (no 4-taluka exclusion bias)
+        if ctx.taluka and ctx.taluka.strip():
+            res.resolved_taluka = ctx.taluka.strip().lower()
         else:
             res.missing_parameters.append("taluka")
 
@@ -104,13 +95,13 @@ class FarmContextValidator:
             )
             res.missing_parameters.append("available_nitrogen_kg_ha")
 
-        # 6. Canal Zone Salinity & Water Table Guard
-        if res.resolved_taluka in ("indapur", "baramati") and ctx.irrigation_source == "canal":
+        # 6. Canal Zone Salinity & Water Table Guard (applicable across any canal command)
+        if ctx.irrigation_source == "canal":
             if ctx.electrical_conductivity_ds_m is None:
                 res.missing_parameters.append("electrical_conductivity_ds_m")
                 res.warnings.append(
-                    "Canal command areas in Baramati/Indapur are vulnerable to canal seepage salinity. "
-                    "Electrical Conductivity (EC) test is required before certifying salt-sensitive crops."
+                    "Canal command areas are vulnerable to canal seepage salinity and rising water tables. "
+                    "Soil Electrical Conductivity (EC) test is recommended before certifying salt-sensitive crops."
                 )
 
         # 7. Unchecked Well Water Guard

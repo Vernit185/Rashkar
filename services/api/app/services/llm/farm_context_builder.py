@@ -349,16 +349,18 @@ class FarmContextBuilder:
                 "area_acres": round(farm.calculated_area_acres, 2) if farm.calculated_area_acres else None,
                 "irrigation_type": farm.irrigation_type if farm.irrigation_type != "unknown" else None,
                 "water_source": farm.water_source if farm.water_source != "unknown" else None,
-                "target_season": decision.target_season if decision else "Rabi 2026-27"
+                "target_season": decision.target_season if decision else None
             }
-        elif decision and decision.taluka_resolved:
+        elif decision:
+            fc = getattr(decision, "farm_context", None)
             context["farm_identity"] = {
-                "farm_id": farm_id or "unspecified",
-                "name": "Baramati Pilot Farm",
-                "taluka": decision.taluka_resolved,
-                "district": "Pune",
+                "farm_id": farm_id or (fc.farm_id if fc else None) or "unspecified",
+                "name": None,
+                "taluka": decision.taluka_resolved or (fc.taluka if fc else None),
+                "district": fc.district if fc else None,
                 "state": "Maharashtra",
-                "area_hectares": 2.5,
+                "area_hectares": None,
+                "irrigation_source": fc.irrigation_source if fc else None,
                 "target_season": decision.target_season
             }
 
@@ -399,33 +401,34 @@ class FarmContextBuilder:
 
         # Check for confirmed lab report
         if farm_id and db:
-            try:
-                lab_report = db.query(SoilTestReportModel).filter(
-                    SoilTestReportModel.farm_id == str(farm_id),
-                    SoilTestReportModel.extraction_status.in_(["CONFIRMED", "EXTRACTION_COMPLETED"])
-                ).order_by(SoilTestReportModel.upload_timestamp.desc()).first()
+            lab_report = db.query(SoilTestReportModel).filter(
+                SoilTestReportModel.farm_id == str(farm_id),
+                SoilTestReportModel.review_status == "confirmed",
+            ).order_by(SoilTestReportModel.report_date.desc(), SoilTestReportModel.upload_timestamp.desc()).first()
 
-                if lab_report:
-                    soil_info["has_laboratory_report"] = True
-                    soil_info["laboratory_metadata"] = {
-                        "laboratory_name": lab_report.laboratory_name or "Certified Agricultural Soil Lab",
-                        "report_date": lab_report.report_date.strftime("%Y-%m-%d") if lab_report.report_date else None,
-                        "sample_depth": lab_report.sample_depth_interval or "0-15 cm"
-                    }
-                    measurements = db.query(SoilMeasurementModel).filter(
-                        SoilMeasurementModel.report_id == lab_report.id
-                    ).all()
-                    for m in measurements:
-                        if m.value is not None:
-                            soil_info["laboratory_measurements"].append({
-                                "parameter": m.standard_parameter_key or m.raw_parameter_name,
-                                "value": m.value,
-                                "unit": m.unit,
-                                "chemical_form": m.chemical_form,
-                                "provenance": "LABORATORY_CONFIRMED"
-                            })
-            except Exception as e:
-                logger.debug(f"Soil lab query exception: {e}")
+            if lab_report:
+                soil_info["has_laboratory_report"] = True
+                soil_info["laboratory_metadata"] = {
+                    "laboratory_name": lab_report.laboratory_name,
+                    "report_date": lab_report.report_date.strftime("%Y-%m-%d") if lab_report.report_date else None,
+                    "sample_depth": lab_report.sample_depth_interval
+                }
+                measurements = db.query(SoilMeasurementModel).filter(
+                    SoilMeasurementModel.report_id == lab_report.id,
+                    SoilMeasurementModel.verification_status.in_(["farmer_confirmed", "farmer_corrected"]),
+                ).all()
+                for m in measurements:
+                    val = m.farmer_corrected_value if m.farmer_corrected_value is not None else (
+                        m.normalized_value if m.normalized_value is not None else m.original_value
+                    )
+                    if val is not None:
+                        soil_info["laboratory_measurements"].append({
+                            "parameter": m.parameter_key or m.original_parameter_name,
+                            "value": val,
+                            "unit": m.normalized_unit or m.original_unit,
+                            "chemical_form": getattr(m, "analytical_method", None),
+                            "provenance": "LABORATORY_CONFIRMED"
+                        })
 
         # Check SoilGrids profile parameters
         if farm_id and db:
@@ -497,39 +500,43 @@ class FarmContextBuilder:
         water_info: Dict[str, Any] = {
             "registered_sources": [],
             "laboratory_measurements": [],
-            "regional_context": "Baramati semi-arid Deccan plateau; groundwater EC typically 1.2–2.5 dS/m; SAR 4–8.",
+            "regional_context": None,
             "missing_parameters": []
         }
 
         if farm_id and db:
-            try:
-                sources = db.query(WaterSourceModel).filter(
-                    WaterSourceModel.farm_id == str(farm_id),
-                    WaterSourceModel.is_active == True
-                ).all()
-                for s in sources:
-                    water_info["registered_sources"].append({
-                        "source_type": s.source_type,
-                        "name": s.name,
-                        "seasonal_availability": s.seasonal_availability,
-                        "reliability": s.reliability,
-                        "irrigation_method": s.irrigation_method,
-                        "capacity_lph": s.measured_capacity_lph
-                    })
+            sources = db.query(WaterSourceModel).filter(
+                WaterSourceModel.farm_id == str(farm_id),
+                WaterSourceModel.is_active == True
+            ).all()
+            for s in sources:
+                water_info["registered_sources"].append({
+                    "source_type": s.source_type,
+                    "name": s.name,
+                    "seasonal_availability": s.seasonal_availability,
+                    "reliability": s.reliability,
+                    "irrigation_method": s.irrigation_method,
+                    "capacity_lph": s.measured_capacity_lph
+                })
 
-                tests = db.query(WaterMeasurementModel).join(WaterTestReportModel).filter(
-                    WaterTestReportModel.farm_id == str(farm_id)
-                ).all()
-                for t in tests:
-                    if t.value is not None:
-                        water_info["laboratory_measurements"].append({
-                            "parameter": t.parameter_key,
-                            "value": t.value,
-                            "unit": t.unit,
-                            "provenance": "LABORATORY_CONFIRMED"
-                        })
-            except Exception as e:
-                logger.debug(f"Water intelligence query exception: {e}")
+            tests = db.query(WaterMeasurementModel).join(
+                WaterTestReportModel, WaterMeasurementModel.report_id == WaterTestReportModel.id
+            ).filter(
+                WaterTestReportModel.farm_id == str(farm_id),
+                WaterTestReportModel.review_status == "CONFIRMED",
+                WaterMeasurementModel.verification_status.in_(["FARMER_CONFIRMED", "FARMER_CORRECTED"]),
+            ).all()
+            for t in tests:
+                val = t.farmer_corrected_value if t.farmer_corrected_value is not None else (
+                    t.normalized_value if t.normalized_value is not None else t.original_value
+                )
+                if val is not None:
+                    water_info["laboratory_measurements"].append({
+                        "parameter": t.parameter_key,
+                        "value": val,
+                        "unit": t.normalized_unit or t.original_unit,
+                        "provenance": "LABORATORY_CONFIRMED"
+                    })
 
         if not water_info["registered_sources"] and decision and getattr(decision, "farm_context", None):
             fc = decision.farm_context
@@ -537,8 +544,8 @@ class FarmContextBuilder:
                 water_info["registered_sources"].append({
                     "source_type": fc.irrigation_source,
                     "name": f"Primary {fc.irrigation_source.title()}",
-                    "seasonal_availability": "perennial",
-                    "reliability": "moderate"
+                    "seasonal_availability": fc.irrigation_capacity,
+                    "reliability": None
                 })
 
         context["water_intelligence"] = water_info
@@ -635,15 +642,6 @@ class FarmContextBuilder:
                     }
             except Exception as e:
                 logger.debug(f"Weather query exception: {e}")
-
-        if not weather_info["climate_normals"]:
-            # Standard Pune / Baramati climatology
-            weather_info["climate_normals"] = {
-                "annual_rainfall_mm": 560.0,
-                "monsoon_rainfall_mm": 440.0,
-                "rabi_mean_temperature_c": 24.5,
-                "source": "IMD Pune Agro-meteorological Reference"
-            }
 
         context["weather_intelligence"] = weather_info
 

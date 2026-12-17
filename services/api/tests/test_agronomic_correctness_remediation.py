@@ -426,9 +426,9 @@ class TestRegionalPilotTalukaRemediation:
 
         if taluka and taluka.lower() not in ("baramati", "indapur", "maval", "mulshi"):
             rule_ids = [r.rule_id for r in res.applied_rules]
-            assert "RULE_OUTSIDE_PILOT_TALUKA" in rule_ids
-            assert any("outside CropNet AI's supported pilot talukas" in w for w in res.warnings)
-            assert any("Outside supported pilot coverage area" in lf for lf in res.limiting_factors)
+            assert "RULE_REGIONAL_RECORD_UNAVAILABLE" in rule_ids
+            assert any("No verified regional suitability record" in w for w in res.warnings)
+            assert any("localized agro-climatic validation required" in lf for lf in res.limiting_factors)
 
 
 # ============================================================================

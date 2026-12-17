@@ -35,6 +35,7 @@ class MeasurementVerificationStatus(str, Enum):
     EXTRACTED_UNVERIFIED = "EXTRACTED_UNVERIFIED"
     FARMER_CORRECTED = "FARMER_CORRECTED"
     FARMER_CONFIRMED = "FARMER_CONFIRMED"
+    REJECTED_BY_FARMER = "REJECTED_BY_FARMER"
 
 
 # Canonical soil parameter keys mapping

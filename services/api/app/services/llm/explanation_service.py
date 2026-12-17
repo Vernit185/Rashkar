@@ -305,21 +305,11 @@ class AgriculturalExplanationService:
                 enriched_obs.append(AdvisoryObservationItem(
                     parameter=p_name,
                     value=f"{wx_cur['temperature_c']:.1f}°C",
-                    source="OpenWeather API",
+                    source=wx_cur.get("source") or "OpenWeather",
                     status="available"
                 ))
 
-        return StructuredAdvisoryCard(
-            title=card.title,
-            direct_answer=card.direct_answer,
-            what_this_means=card.what_this_means,
-            crop_status_label=card.crop_status_label,
-            crop_status_code=card.crop_status_code,
-            observations=enriched_obs,
-            what_needs_attention=card.what_needs_attention,
-            next_steps=card.next_steps,
-            evidence_references=card.evidence_references
-        )
+        return card.model_copy(update={"observations": enriched_obs})
 
     def explain_decision(
         self,
@@ -334,8 +324,8 @@ class AgriculturalExplanationService:
         observation enrichment, and strict numerical/agronomic guardrails.
         """
         start_t = time.time()
-        # 1. Fetch validated decision from deterministic engine session store
-        decision = self.decision_engine.get_decision(req.decision_id)
+        # 1. Fetch validated decision from deterministic engine session store or DB
+        decision = self.decision_engine.get_decision(req.decision_id, db=db)
         if not decision:
             logger.warning(f"Decision '{req.decision_id}' not found in decision store.")
             return None
@@ -355,10 +345,15 @@ class AgriculturalExplanationService:
             decision, language=lang, focus_crop=detected_crop, response_mode=mode, user_message=req.query
         )
 
-        # 2. Build centralized grounded farm evidence (injecting farmer query and snapshot if present)
+        # 2. Build centralized grounded farm evidence using true farm_id from farm_context
+        resolved_farm_id = (
+            getattr(decision.farm_context, "farm_id", None)
+            if getattr(decision, "farm_context", None)
+            else None
+        ) or getattr(decision, "farm_id", None)
         snap = snapshot or getattr(req, "snapshot", None)
         farm_ctx = FarmContextBuilder.build_farm_context(
-            farm_id=getattr(decision, "farm_id", None),
+            farm_id=resolved_farm_id,
             db=db,
             query=req.query,
             focus_crop=detected_crop,
@@ -641,8 +636,8 @@ class AgriculturalExplanationService:
         - Ollama generates structured JSON validated by mandatory Pydantic schema and Phase 6.0 guardrails.
         """
         start_t = time.time()
-        # 1. Fetch current decision
-        current_decision = self.decision_engine.get_decision(req.decision_id)
+        # 1. Fetch current decision (including DB fallback)
+        current_decision = self.decision_engine.get_decision(req.decision_id, db=db)
         if not current_decision:
             logger.warning(f"Decision '{req.decision_id}' not found for conversation.")
             return None
@@ -658,10 +653,16 @@ class AgriculturalExplanationService:
         # 3. If answers detected, execute deterministic re-evaluation first
         if answers_to_process:
             logger.info(f"Executing deterministic re-evaluation for decision {req.decision_id}: {answers_to_process}")
+            owner_uid = (
+                getattr(current_decision.farm_context, "user_id", None)
+                if getattr(current_decision, "farm_context", None)
+                else None
+            )
             updated_decision = self.decision_engine.process_followup_answers(
                 decision_id=req.decision_id,
                 answers=answers_to_process,
-                db=db
+                db=db,
+                user_id=owner_uid,
             )
             if updated_decision:
                 current_decision = updated_decision
@@ -681,10 +682,15 @@ class AgriculturalExplanationService:
             current_decision, language=lang, focus_crop=detected_crop, response_mode=mode, user_message=req.message
         )
 
-        # 4. Build centralized grounded farm evidence (with snapshot if provided)
+        # 4. Build centralized grounded farm evidence using actual farm_id
+        resolved_farm_id = (
+            getattr(current_decision.farm_context, "farm_id", None)
+            if getattr(current_decision, "farm_context", None)
+            else None
+        ) or getattr(current_decision, "farm_id", None)
         snap = snapshot or getattr(req, "snapshot", None)
         farm_ctx = FarmContextBuilder.build_farm_context(
-            farm_id=getattr(current_decision, "farm_id", None),
+            farm_id=resolved_farm_id,
             db=db,
             query=req.message,
             focus_crop=detected_crop,

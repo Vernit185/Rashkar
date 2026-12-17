@@ -9,8 +9,9 @@ import re
 import logging
 import threading
 from collections import OrderedDict
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Tuple
 from datetime import datetime
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from cropnet.services.api.app.schemas.agriculture_intelligence import (
@@ -21,11 +22,11 @@ from cropnet.services.api.app.schemas.agriculture_intelligence import (
     EvidenceTier,
     CitationMetadata
 )
-from cropnet.services.api.app.services.agriculture_intelligence.context_validator import FarmContextValidator, PILOT_TALUKAS
+from cropnet.services.api.app.services.agriculture_intelligence.context_validator import FarmContextValidator
 from cropnet.services.api.app.services.agriculture_intelligence.knowledge_retriever import KnowledgeRetriever
 from cropnet.services.api.app.services.agriculture_intelligence.evidence_gate import EvidenceGate
 from cropnet.services.api.app.services.agriculture_intelligence.soil_evaluator import SoilConstraintEvaluator
-from cropnet.services.api.app.services.agriculture_intelligence.climate_evaluator import ClimateSuitabilityEvaluator
+from cropnet.services.api.app.services.agriculture_intelligence.climate_evaluator import ClimateSuitabilityEvaluator, normalize_season_name
 from cropnet.services.api.app.services.agriculture_intelligence.water_evaluator import WaterAvailabilityEvaluator
 from cropnet.services.api.app.services.agriculture_intelligence.regional_evaluator import RegionalSuitabilityEvaluator
 from cropnet.services.api.app.services.agriculture_intelligence.decision_aggregator import DecisionAggregator
@@ -284,8 +285,9 @@ class DeterministicDecisionEngine:
             )
             _DECISION_STORE[decision_id] = resp
             _CONTEXT_STORE[decision_id] = ctx
-            if user_id:
-                record_decision_owner(decision_id, user_id=str(user_id), farm_id=str(ctx.farm_id) if ctx.farm_id else None)
+            if effective_user_id:
+                record_decision_owner(decision_id, user_id=str(effective_user_id), farm_id=str(ctx.farm_id) if ctx.farm_id else None)
+            self._persist_decision_to_db(decision_id, ctx, resp, db, user_id=effective_user_id)
             return resp
 
         # -------------------------------------------------------------
@@ -295,33 +297,34 @@ class DeterministicDecisionEngine:
         outcomes: List[CropEvaluationOutcome] = []
 
         # If user queried for specific crops
-        requested_crops = ctx.target_crops or []
+        requested_crops = list(ctx.target_crops or [])
         if ctx.user_query and not requested_crops:
-            # Simple keyword extraction for the 10 crops
             q_lower = ctx.user_query.lower()
             for sc in supported_crops:
-                if sc in q_lower:
+                if re.search(rf"\b{re.escape(sc)}\b", q_lower):
                     requested_crops.append(sc)
-                elif sc == "chickpea" and any(k in q_lower for k in ("gram", "chana", "हरभरा", "चना")):
+                elif sc == "chickpea" and (re.search(r"\b(gram|chana)\b", q_lower) or any(k in q_lower for k in ("हरभरा", "चना"))):
                     requested_crops.append("chickpea")
-                elif sc == "sorghum" and any(k in q_lower for k in ("jowar", "ज्वारी")):
+                elif sc == "sorghum" and (re.search(r"\bjowar\b", q_lower) or "ज्वारी" in q_lower):
                     requested_crops.append("sorghum")
-                elif sc == "bajra" and any(k in q_lower for k in ("millet", "बाजरी")):
+                elif sc == "bajra" and (re.search(r"\bmillet\b", q_lower) or "बाजरी" in q_lower):
                     requested_crops.append("bajra")
-                elif sc == "pomegranate" and any(k in q_lower for k in ("anar", "डाळिंब")):
+                elif sc == "maize" and (re.search(r"\bcorn\b", q_lower) or "मका" in q_lower):
+                    requested_crops.append("maize")
+                elif sc == "pomegranate" and (re.search(r"\banar\b", q_lower) or "डाळिंब" in q_lower):
                     requested_crops.append("pomegranate")
-                elif sc == "sugarcane" and any(k in q_lower for k in ("cane", "ऊस")):
+                elif sc == "sugarcane" and (re.search(r"\bcane\b", q_lower) or "ऊस" in q_lower):
                     requested_crops.append("sugarcane")
-                elif sc == "wheat" and any(k in q_lower for k in ("gehun", "गहू")):
+                elif sc == "wheat" and (re.search(r"\bgehun\b", q_lower) or "गहू" in q_lower):
                     requested_crops.append("wheat")
-                elif sc == "cotton" and any(k in q_lower for k in ("kapas", "कापूस")):
+                elif sc == "cotton" and (re.search(r"\bkapas\b", q_lower) or "कापूस" in q_lower):
                     requested_crops.append("cotton")
-                elif sc == "groundnut" and any(k in q_lower for k in ("peanut", "भुईमूग")):
+                elif sc == "groundnut" and (re.search(r"\bpeanut\b", q_lower) or "भुईमूग" in q_lower):
                     requested_crops.append("groundnut")
-                elif sc == "soybean" and any(k in q_lower for k in ("soya", "सोयाबीन")):
+                elif sc == "soybean" and (re.search(r"\bsoya\b", q_lower) or "सोयाबीन" in q_lower):
                     requested_crops.append("soybean")
 
-        # Check for Out-of-Catalogue Crops (Adversarial 26: Dragon fruit, vanilla, etc.)
+        # Check for Out-of-Catalogue Crops (Dragon fruit, vanilla, etc.)
         unsupported = [c for c in requested_crops if c not in supported_crops]
         ooc = unsupported[0] if unsupported else None
         if not ooc and ctx.user_query:
@@ -333,7 +336,6 @@ class DeterministicDecisionEngine:
                     break
 
         if ooc:
-            # Explicit abstention on out-of-catalogue crop
             resp = FarmEvaluationResponse(
                 decision_id=decision_id,
                 evaluated_at=now,
@@ -352,13 +354,14 @@ class DeterministicDecisionEngine:
                         marathi_name="अनोंदणीकृत पीक",
                         decision_state=DecisionState.ABSTAIN_INSUFFICIENT_EVIDENCE,
                         is_disqualified=True,
+                        evidence_confidence="INSUFFICIENT",
                         limiting_factors=[f"Crop '{ooc}' is not registered in CropNet's 10 priority crops knowledge base."],
                         missing_information=[],
                         uncertainty_notes=["CropNet strictly abstains from synthesizing unverified agronomic rules for out-of-scope crops."],
                         applied_rules=[],
                         citations=[],
                         explanation=(
-                            f"CropNet covers exactly 10 priority crops: {', '.join(supported_crops)}. "
+                            f"CropNet covers 10 priority crops: {', '.join(supported_crops)}. "
                             f"'{ooc}' is not in the verified Maharashtra knowledge base. System abstains from ungrounded advice."
                         )
                     )
@@ -367,8 +370,9 @@ class DeterministicDecisionEngine:
             )
             _DECISION_STORE[decision_id] = resp
             _CONTEXT_STORE[decision_id] = ctx
-            if user_id:
-                record_decision_owner(decision_id, user_id=str(user_id), farm_id=str(ctx.farm_id) if ctx.farm_id else None)
+            if effective_user_id:
+                record_decision_owner(decision_id, user_id=str(effective_user_id), farm_id=str(ctx.farm_id) if ctx.farm_id else None)
+            self._persist_decision_to_db(decision_id, ctx, resp, db, user_id=effective_user_id)
             return resp
 
         # Default to requested crops if identified, else evaluate all 10 priority crops
@@ -378,75 +382,51 @@ class DeterministicDecisionEngine:
         # Step 4: Modular Dimensional Evaluation per Candidate Crop
         # -------------------------------------------------------------
         failed_profile_crops = []
+        season_compat_map: Dict[str, Optional[bool]] = {}
+        reg_evidence_map: Dict[str, bool] = {}
+
         for cid in eval_crops:
             profile = self.retriever.get_crop_profile(crop_id=cid, db=db)
             if not profile:
                 failed_profile_crops.append(cid)
                 continue
 
-            # Fetch primary citation
             primary_src_id = profile.sources[0].id if (profile.sources and len(profile.sources) > 0) else None
             primary_citation = self.retriever.get_source_citation(source_id=primary_src_id, db=db)
-            citations_list = [primary_citation] if primary_citation else []
+            citations_list: List[CitationMetadata] = [primary_citation] if primary_citation else []
 
-            # Attach Maharashtra regional research and package of practices citations
-            if (not ctx.taluka) or (ctx.taluka and ctx.taluka.strip().lower() in PILOT_TALUKAS) or cid in ("chickpea", "sorghum", "bajra", "wheat", "cotton", "sugarcane", "soybean"):
-                mpkv_res_cit = self.retriever.get_source_citation("mpkv_research_2023", db=db)
-                if mpkv_res_cit and mpkv_res_cit not in citations_list:
-                    citations_list.append(mpkv_res_cit)
-                mpkv_pop_cit = self.retriever.get_source_citation("mpkv_pop_2023", db=db)
-                if mpkv_pop_cit and mpkv_pop_cit not in citations_list:
-                    citations_list.append(mpkv_pop_cit)
+            def _add_cit(sid: Optional[str]) -> Optional[CitationMetadata]:
+                if not sid:
+                    return None
+                cit = self.retriever.get_source_citation(source_id=sid, db=db)
+                if cit and cit not in citations_list:
+                    citations_list.append(cit)
+                return cit
 
-            if cid == "bajra":
-                iimr_cit = self.retriever.get_source_citation("icar_iimr_millets_2022", db=db)
-                if iimr_cit and iimr_cit not in citations_list:
-                    citations_list.append(iimr_cit)
-            elif cid == "sugarcane":
-                iisr_cit = self.retriever.get_source_citation("icar_iisr_sugarcane_2022", db=db)
-                if iisr_cit and iisr_cit not in citations_list:
-                    citations_list.append(iisr_cit)
-            elif cid == "cotton":
-                cicr_cit = self.retriever.get_source_citation("icar_cicr_cotton_2022", db=db)
-                if cicr_cit and cicr_cit not in citations_list:
-                    citations_list.append(cicr_cit)
-
-            # 1. Soil Evaluation
-            soil_citation = self.retriever.get_source_citation(
-                source_id=profile.soil.source_id if profile.soil else None, db=db
-            ) or primary_citation
-            if soil_citation and soil_citation not in citations_list:
-                citations_list.append(soil_citation)
+            soil_citation = _add_cit(profile.soil.source_id if profile.soil else None) or primary_citation
             soil_res = SoilConstraintEvaluator.evaluate(ctx, profile, soil_citation)
 
-            # 2. Climate Evaluation
-            clim_citation = self.retriever.get_source_citation(
-                source_id=profile.climate.source_id if profile.climate else None, db=db
-            ) or primary_citation
-            if clim_citation and clim_citation not in citations_list:
-                citations_list.append(clim_citation)
+            clim_citation = _add_cit(profile.climate.source_id if profile.climate else None) or primary_citation
             clim_res = ClimateSuitabilityEvaluator.evaluate(ctx, profile, clim_citation)
 
-            # 3. Water Evaluation
-            water_citation = self.retriever.get_source_citation(
-                source_id=profile.water.source_id if profile.water else None, db=db
-            ) or primary_citation
-            if water_citation and water_citation not in citations_list:
-                citations_list.append(water_citation)
+            water_citation = _add_cit(profile.water.source_id if profile.water else None) or primary_citation
             water_res = WaterAvailabilityEvaluator.evaluate(ctx, profile, water_citation)
 
-            # 4. Regional Evaluation
             reg_record = None
             reg_citation = None
             if ctx.taluka:
-                reg_record = self.retriever.get_regional_suitability(cid, ctx.taluka, db=db)
+                reg_record = self.retriever.get_regional_suitability(
+                    cid, ctx.taluka, district=ctx.district, db=db
+                )
                 if reg_record and reg_record.get("source_id"):
-                    reg_citation = self.retriever.get_source_citation(reg_record["source_id"], db=db)
-                    if reg_citation and reg_citation not in citations_list:
-                        citations_list.append(reg_citation)
+                    reg_citation = _add_cit(reg_record["source_id"])
             reg_res = RegionalSuitabilityEvaluator.evaluate(ctx, profile, reg_record, reg_citation or primary_citation)
 
-            # 5. Aggregate into Outcome
+            # Attach citations for any additional registered rule sources actually invoked
+            for rule in soil_res.applied_rules + clim_res.applied_rules + water_res.applied_rules + reg_res.applied_rules:
+                if rule.source_id and rule.source_id != "cropnet_governance":
+                    _add_cit(rule.source_id)
+
             outcome = DecisionAggregator.aggregate(
                 ctx=ctx,
                 profile=profile,
@@ -456,6 +436,8 @@ class DeterministicDecisionEngine:
                 reg_res=reg_res,
                 citations=citations_list
             )
+            season_compat_map[cid] = clim_res.season_compatible
+            reg_evidence_map[cid] = reg_res.has_regional_evidence
             outcomes.append(outcome)
 
         # Handle failed profile loading explicitly
@@ -467,6 +449,7 @@ class DeterministicDecisionEngine:
                     scientific_name=cid,
                     decision_state=DecisionState.ABSTAIN_INSUFFICIENT_EVIDENCE,
                     is_disqualified=False,
+                    evidence_confidence="INSUFFICIENT",
                     limiting_factors=["MANDATORY_CROP_PROFILE_FAILED"],
                     uncertainty_notes=[f"Mandatory crop requirement profile for '{cid}' could not be loaded from knowledge base."],
                     missing_information=["crop_profile"],
@@ -474,6 +457,16 @@ class DeterministicDecisionEngine:
                     citations=[],
                     explanation=f"Cannot evaluate '{cid}' because its mandatory agronomic requirements profile failed to load."
                 ))
+
+        # -------------------------------------------------------------
+        # Step 4b: Transparent Deterministic Crop Ranking & Top-5 Selection
+        # -------------------------------------------------------------
+        outcomes = self._rank_outcomes(
+            outcomes=outcomes,
+            season_compat_map=season_compat_map,
+            reg_evidence_map=reg_evidence_map,
+            top_n=None if requested_crops and len(requested_crops) <= 5 else 5,
+        )
 
         # -------------------------------------------------------------
         # Step 5: Follow-Up Question Selection
@@ -627,6 +620,76 @@ class DeterministicDecisionEngine:
             logger.error("Failed to deserialize persisted decision %s: %s", decision_id, exc)
             return None
 
+    @staticmethod
+    def _rank_outcomes(
+        outcomes: List[CropEvaluationOutcome],
+        season_compat_map: Dict[str, Optional[bool]],
+        reg_evidence_map: Dict[str, bool],
+        top_n: Optional[int] = 5,
+    ) -> List[CropEvaluationOutcome]:
+        """
+        Deterministically rank candidates using lexicographical agronomic feasibility,
+        verified evidence coverage, conditional constraints, and missing critical fields
+        (no arbitrary scoring weights or pseudo-probabilities).
+        """
+        confidence_order = {
+            "HIGH_VERIFIED": 0,
+            "MODERATE_CONDITIONAL": 1,
+            "LOW_UNVERIFIED": 2,
+            "INSUFFICIENT": 3,
+        }
+
+        def _sort_key(o: CropEvaluationOutcome) -> Tuple[Any, ...]:
+            season_compat = season_compat_map.get(o.crop_id)
+            season_mismatch = 1 if season_compat is False else 0
+            if o.decision_state == DecisionState.VERIFIED_SUITABLE:
+                state_tier = 0
+            elif o.decision_state == DecisionState.REGIONAL_SCREENING_ONLY:
+                state_tier = 1
+            elif o.decision_state == DecisionState.CONDITIONALLY_SUITABLE_PENDING_DATA and season_mismatch == 0:
+                state_tier = 2
+            elif o.decision_state == DecisionState.REQUIRES_REGIONAL_VALIDATION and season_mismatch == 0:
+                state_tier = 3
+            elif season_mismatch == 1 and not o.is_disqualified:
+                state_tier = 4
+            elif o.decision_state == DecisionState.ABSTAIN_INSUFFICIENT_EVIDENCE:
+                state_tier = 5
+            else:  # UNSUITABLE_VERIFIED_CONSTRAINT
+                state_tier = 6
+
+            failed_rules = sum(1 for r in o.applied_rules if r.condition_met is False)
+            conf_rank = confidence_order.get(o.evidence_confidence or "LOW_UNVERIFIED", 2)
+            has_reg_ev = 0 if reg_evidence_map.get(o.crop_id, False) else 1
+
+            return (
+                state_tier,
+                season_mismatch,
+                1 if o.is_disqualified else 0,
+                len(o.limiting_factors),
+                failed_rules,
+                has_reg_ev,
+                conf_rank,
+                len(o.missing_information),
+                len(o.unsupported_parameters),
+                o.crop_id,
+            )
+
+        sorted_outcomes = sorted(outcomes, key=_sort_key)
+        selected = sorted_outcomes[:top_n] if top_n is not None else sorted_outcomes
+        ranked: List[CropEvaluationOutcome] = []
+        for idx, o in enumerate(selected, start=1):
+            season_txt = (
+                "season incompatible" if season_compat_map.get(o.crop_id) is False else "season compatible"
+            )
+            rationale = (
+                f"Rank #{idx}: {o.decision_state.value} | {season_txt} | "
+                f"{len(o.limiting_factors)} limiting factor(s) | "
+                f"evidence confidence: {o.evidence_confidence or 'LOW_UNVERIFIED'} | "
+                f"{len(o.missing_information)} missing field(s)"
+            )
+            ranked.append(o.model_copy(update={"suitability_rank": idx, "ranking_rationale": rationale}))
+        return ranked
+
     def process_followup_answers(
         self,
         decision_id: str,
@@ -635,8 +698,8 @@ class DeterministicDecisionEngine:
         user_id: Optional[str] = None
     ) -> Optional[FarmEvaluationResponse]:
         """
-        Re-evaluate farm context with updated follow-up answers.
-        Survives server restart and multi-worker execution.
+        Validate, normalize, persist, and deterministically re-evaluate farm context
+        with updated follow-up answers. Raises ValueError on invalid parameter values or types.
         """
         old_ctx = _CONTEXT_STORE.get(decision_id)
         if not old_ctx:
@@ -666,69 +729,212 @@ class DeterministicDecisionEngine:
         if not old_ctx:
             return None
 
-        # Build updated context dict
+        if not answers:
+            raise ValueError("Follow-up answers dictionary cannot be empty.")
+
         ctx_dict = old_ctx.model_dump()
         for k, v in answers.items():
+            if k not in ctx_dict and k != "chickpea_water_table_depth":
+                raise ValueError(f"Unsupported follow-up parameter '{k}'.")
+
             if k == "soil_depth_cm":
+                if isinstance(v, bool):
+                    raise ValueError("Invalid soil_depth_cm: expected numeric value in cm (0–300) or depth category, got boolean.")
                 if isinstance(v, str):
-                    if "< 30" in v or "shallow" in v.lower():
+                    vs = v.strip()
+                    if "< 30" in vs or "shallow" in vs.lower():
                         ctx_dict["soil_depth_cm"] = 25.0
-                    elif "30" in v or "medium" in v.lower():
+                    elif "30" in vs or "medium" in vs.lower():
                         ctx_dict["soil_depth_cm"] = 45.0
-                    elif "> 60" in v or "deep" in v.lower():
+                    elif "> 60" in vs or "deep" in vs.lower():
                         ctx_dict["soil_depth_cm"] = 75.0
                     else:
                         try:
-                            ctx_dict["soil_depth_cm"] = float(v)
+                            val = float(vs)
                         except (ValueError, TypeError) as exc:
-                            logger.warning("Invalid soil_depth_cm answer value '%s': %s", v, exc)
+                            raise ValueError(
+                                f"Invalid soil_depth_cm value '{v}'. Provide depth in cm (0–300) or choose Shallow/Medium/Deep."
+                            ) from exc
+                        if not (0.0 <= val <= 300.0):
+                            raise ValueError(f"soil_depth_cm {val} cm is out of valid physical range (0–300 cm).")
+                        ctx_dict["soil_depth_cm"] = val
                 elif isinstance(v, (int, float)):
-                    ctx_dict["soil_depth_cm"] = float(v)
+                    val = float(v)
+                    if not (0.0 <= val <= 300.0):
+                        raise ValueError(f"soil_depth_cm {val} cm is out of valid physical range (0–300 cm).")
+                    ctx_dict["soil_depth_cm"] = val
+                else:
+                    raise ValueError(f"Invalid type for soil_depth_cm: {type(v).__name__}.")
+
             elif k == "electrical_conductivity_ds_m":
+                if isinstance(v, bool):
+                    raise ValueError("Invalid electrical_conductivity_ds_m: expected EC in dS/m (0–30) or EC category.")
                 if isinstance(v, str):
-                    if "< 1.0" in v:
+                    vs = v.strip()
+                    if "< 1.0" in vs or "normal" in vs.lower():
                         ctx_dict["electrical_conductivity_ds_m"] = 0.6
-                    elif "1.0" in v:
+                    elif "1.0" in vs or "slightly saline" in vs.lower():
                         ctx_dict["electrical_conductivity_ds_m"] = 1.4
-                    elif "> 2.0" in v:
+                    elif "> 2.0" in vs or "saline" in vs.lower():
                         ctx_dict["electrical_conductivity_ds_m"] = 2.5
+                    elif "not tested" in vs.lower():
+                        ctx_dict["electrical_conductivity_ds_m"] = None
                     else:
                         try:
-                            ctx_dict["electrical_conductivity_ds_m"] = float(v)
+                            val = float(vs)
                         except (ValueError, TypeError) as exc:
-                            logger.warning("Invalid electrical_conductivity_ds_m answer value '%s': %s", v, exc)
+                            raise ValueError(
+                                f"Invalid electrical_conductivity_ds_m '{v}'. Expected numeric EC in dS/m (0–30) or standard test band."
+                            ) from exc
+                        if not (0.0 <= val <= 30.0):
+                            raise ValueError(f"electrical_conductivity_ds_m {val} dS/m is out of valid range (0–30 dS/m).")
+                        ctx_dict["electrical_conductivity_ds_m"] = val
                 elif isinstance(v, (int, float)):
-                    ctx_dict["electrical_conductivity_ds_m"] = float(v)
+                    val = float(v)
+                    if not (0.0 <= val <= 30.0):
+                        raise ValueError(f"electrical_conductivity_ds_m {val} dS/m is out of valid range (0–30 dS/m).")
+                    ctx_dict["electrical_conductivity_ds_m"] = val
+                else:
+                    raise ValueError(f"Invalid type for electrical_conductivity_ds_m: {type(v).__name__}.")
+
+            elif k == "available_nitrogen_kg_ha":
+                if isinstance(v, bool):
+                    raise ValueError("Invalid available_nitrogen_kg_ha: expected value in kg/ha (0–1000) or fertility band.")
+                if isinstance(v, str):
+                    vs = v.strip().lower()
+                    if "low" in vs or "< 280" in vs:
+                        ctx_dict["available_nitrogen_kg_ha"] = 200.0
+                    elif "medium" in vs or "280" in vs:
+                        ctx_dict["available_nitrogen_kg_ha"] = 380.0
+                    elif "high" in vs or "> 560" in vs:
+                        ctx_dict["available_nitrogen_kg_ha"] = 600.0
+                    elif "not available" in vs:
+                        ctx_dict["available_nitrogen_kg_ha"] = None
+                    else:
+                        try:
+                            val = float(vs)
+                        except (ValueError, TypeError) as exc:
+                            raise ValueError(
+                                f"Invalid available_nitrogen_kg_ha '{v}'. Expected kg/ha (0–1000) or Low/Medium/High."
+                            ) from exc
+                        if not (0.0 <= val <= 1000.0):
+                            raise ValueError(f"available_nitrogen_kg_ha {val} kg/ha is out of valid range (0–1000 kg/ha).")
+                        ctx_dict["available_nitrogen_kg_ha"] = val
+                elif isinstance(v, (int, float)):
+                    val = float(v)
+                    if not (0.0 <= val <= 1000.0):
+                        raise ValueError(f"available_nitrogen_kg_ha {val} kg/ha is out of valid range (0–1000 kg/ha).")
+                    ctx_dict["available_nitrogen_kg_ha"] = val
+                else:
+                    raise ValueError(f"Invalid type for available_nitrogen_kg_ha: {type(v).__name__}.")
+
+            elif k == "target_season":
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError("target_season must be a non-empty season string (kharif, rabi, summer, annual).")
+                norm_s = normalize_season_name(v)
+                if norm_s not in ("kharif", "rabi", "summer", "annual", "adsali", "pre-seasonal", "suru"):
+                    raise ValueError(
+                        f"Unrecognized target_season '{v}'. Expected Kharif, Rabi, Summer (Zaid), or Annual."
+                    )
+                ctx_dict["target_season"] = norm_s
+
             elif k == "target_bahar":
-                if "mrig" in str(v).lower():
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError("target_bahar must be mrig_bahar, hasta_bahar, or ambia_bahar.")
+                vl = v.lower()
+                if "mrig" in vl:
                     ctx_dict["target_bahar"] = "mrig_bahar"
-                elif "hasta" in str(v).lower():
+                elif "hasta" in vl:
                     ctx_dict["target_bahar"] = "hasta_bahar"
-                elif "ambia" in str(v).lower():
+                elif "ambia" in vl or "ambe" in vl:
                     ctx_dict["target_bahar"] = "ambia_bahar"
                 else:
-                    ctx_dict["target_bahar"] = str(v)
+                    raise ValueError(f"Invalid target_bahar '{v}'. Expected Mrig Bahar, Hasta Bahar, or Ambia Bahar.")
+
+            elif k == "alternative_summer_irrigation":
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError("alternative_summer_irrigation must be a valid water option or 'none'.")
+                vl = v.lower()
+                if "pond" in vl or "shet" in vl:
+                    ctx_dict["alternative_summer_irrigation"] = "farm_pond"
+                elif "canal" in vl:
+                    ctx_dict["alternative_summer_irrigation"] = "canal"
+                elif "tanker" in vl:
+                    ctx_dict["alternative_summer_irrigation"] = "tanker"
+                elif "no " in vl or vl in ("no", "none", "unavailable"):
+                    ctx_dict["alternative_summer_irrigation"] = "none"
+                else:
+                    ctx_dict["alternative_summer_irrigation"] = v.strip()
+
+            elif k == "subsoil_hardpan":
+                if isinstance(v, bool):
+                    ctx_dict["subsoil_hardpan"] = v
+                elif isinstance(v, str):
+                    vl = v.strip().lower()
+                    if vl in ("yes", "true", "y", "1"):
+                        ctx_dict["subsoil_hardpan"] = True
+                    elif vl in ("no", "false", "n", "0"):
+                        ctx_dict["subsoil_hardpan"] = False
+                    elif vl == "uncertain":
+                        ctx_dict["subsoil_hardpan"] = False
+                    else:
+                        raise ValueError(f"Invalid subsoil_hardpan value '{v}'. Expected Yes/No or boolean.")
+                else:
+                    raise ValueError(f"Invalid type for subsoil_hardpan: {type(v).__name__}.")
+                if ctx_dict["subsoil_hardpan"] is True:
+                    ctx_dict["drainage"] = "Poor / Impermeable subsoil hardpan"
+
             elif k == "drainage":
-                ctx_dict["drainage"] = str(v)
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError("drainage must be a non-empty description string.")
+                ctx_dict["drainage"] = v.strip()
+
+            elif k == "taluka":
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError("taluka must be a non-empty taluka name.")
+                ctx_dict["taluka"] = v.strip()
+
             elif k in ("water_table_depth", "chickpea_water_table_depth"):
+                if isinstance(v, bool):
+                    raise ValueError("Invalid water_table_depth: expected depth in meters or category (deep/moderate/shallow).")
                 if isinstance(v, str):
-                    if "< 1" in v or "shallow" in v.lower() or "high" in v.lower() or "waterlog" in v.lower():
+                    vs = v.strip()
+                    if "< 1" in vs or "shallow" in vs.lower() or "high" in vs.lower() or "waterlog" in vs.lower():
                         ctx_dict["water_table_depth"] = "shallow"
                         ctx_dict["water_table_depth_m"] = 0.5
-                    elif "1–2" in v or "moderate" in v.lower():
+                    elif "1–2" in vs or "1-2" in vs or "moderate" in vs.lower():
                         ctx_dict["water_table_depth"] = "moderate"
                         ctx_dict["water_table_depth_m"] = 1.5
-                    elif "> 2" in v or "deep" in v.lower():
+                    elif "> 2" in vs or "deep" in vs.lower():
                         ctx_dict["water_table_depth"] = "deep"
                         ctx_dict["water_table_depth_m"] = 3.0
                     else:
-                        ctx_dict["water_table_depth"] = v
+                        try:
+                            val = float(vs)
+                        except (ValueError, TypeError):
+                            ctx_dict["water_table_depth"] = vs
+                        else:
+                            if not (0.0 <= val <= 100.0):
+                                raise ValueError(f"water_table_depth {val} m is out of valid range (0–100 m).")
+                            ctx_dict["water_table_depth_m"] = val
+                            ctx_dict["water_table_depth"] = "shallow" if val < 1.0 else ("moderate" if val <= 2.0 else "deep")
                 elif isinstance(v, (int, float)):
-                    ctx_dict["water_table_depth_m"] = float(v)
-            elif k in ctx_dict:
+                    val = float(v)
+                    if not (0.0 <= val <= 100.0):
+                        raise ValueError(f"water_table_depth {val} m is out of valid range (0–100 m).")
+                    ctx_dict["water_table_depth_m"] = val
+                    ctx_dict["water_table_depth"] = "shallow" if val < 1.0 else ("moderate" if val <= 2.0 else "deep")
+                else:
+                    raise ValueError(f"Invalid type for water_table_depth: {type(v).__name__}.")
+
+            else:
                 ctx_dict[k] = v
 
-        updated_ctx = FarmContextInput(**ctx_dict)
+        try:
+            updated_ctx = FarmContextInput(**ctx_dict)
+        except ValidationError as exc:
+            raise ValueError(f"Invalid follow-up answer(s): {exc}") from exc
+
         owner_info = get_decision_owner(decision_id)
         effective_user_id = user_id or (owner_info["user_id"] if owner_info else None)
         return self.evaluate_farm(ctx=updated_ctx, db=db, user_id=effective_user_id)

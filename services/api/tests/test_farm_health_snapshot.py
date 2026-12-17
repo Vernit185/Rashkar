@@ -558,8 +558,16 @@ def snapshot_test_db():
 
     session.commit()
 
-    # Clear snapshot cache before test run
+    # Clear snapshot and weather caches before test run
+    from cropnet.services.api.app.services.weather_service import (
+        _CURRENT_WEATHER_CACHE,
+        _FORECAST_CACHE,
+        _CLIMATE_CACHE,
+    )
     get_snapshot_cache().clear()
+    _CURRENT_WEATHER_CACHE.clear()
+    _FORECAST_CACHE.clear()
+    _CLIMATE_CACHE.clear()
 
     try:
         yield session
@@ -569,6 +577,9 @@ def snapshot_test_db():
         _FARM_STORAGE.clear()
         clear_farm_evaluations()
         get_snapshot_cache().clear()
+        _CURRENT_WEATHER_CACHE.clear()
+        _FORECAST_CACHE.clear()
+        _CLIMATE_CACHE.clear()
 
 
 @pytest.fixture
@@ -591,11 +602,52 @@ def client(snapshot_test_db):
 # 1. FULL EVIDENCE SNAPSHOT TEST (CONTRACT EXAMPLE A)
 # =============================================================================
 
-def test_full_evidence_snapshot(client):
+def test_full_evidence_snapshot(client, monkeypatch):
     """
     Verifies that a farm with fresh, complete laboratory tests, recent satellite overpass,
     current weather, and evaluated crop decision returns AVAILABLE across all 5 domains.
     """
+    from datetime import datetime, timedelta, timezone
+    from cropnet.services.api.app.schemas.weather import (
+        DailyForecastSummary,
+        FarmWeatherForecastResponse,
+    )
+    from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
+    from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
+    from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
+
+    def _offline(*args, **kwargs):
+        raise WeatherProviderUnavailableError("External weather API disabled so seeded DB fixture is preserved")
+
+    def _mock_forecast(self, farm_id, latitude, longitude):
+        now = datetime.now(timezone.utc)
+        return FarmWeatherForecastResponse(
+            farm_id=farm_id,
+            retrieval_time=now,
+            source="OpenWeather",
+            daily_summaries=[
+                DailyForecastSummary(
+                    date=(now + timedelta(days=i)).strftime("%Y-%m-%d"),
+                    day_name=(now + timedelta(days=i)).strftime("%A"),
+                    temp_min_c=22.0,
+                    temp_max_c=31.0,
+                    humidity_percent=48.0,
+                    weather_condition="Clear",
+                    weather_description="clear sky",
+                    weather_icon="01d",
+                    total_rain_mm=0.0,
+                    max_pop_pct=0.0,
+                )
+                for i in range(5)
+            ],
+            hourly_points=[],
+            data_freshness="live",
+        )
+
+    monkeypatch.setattr(OpenWeatherProvider, "get_current_weather", _offline)
+    monkeypatch.setattr(OpenWeatherProvider, "get_forecast", _mock_forecast)
+    monkeypatch.setattr(NASAPowerProvider, "get_climate_summary", _offline)
+
     resp = client.get(
         f"/api/v1/farms/{FARM_FULL_ID}/health-snapshot",
         headers={"X-Dev-User-Id": str(USER_1_ID)},
@@ -698,11 +750,22 @@ def test_full_evidence_snapshot(client):
 # 2. MISSING EVIDENCE SNAPSHOT TEST (CONTRACT EXAMPLE B)
 # =============================================================================
 
-def test_missing_evidence_brand_new_parcel(client):
+def test_missing_evidence_brand_new_parcel(client, monkeypatch):
     """
     Verifies that a brand new parcel with zero records returns NOT_AVAILABLE across all domains
     with explicit nulls, zero dummy/manufactured numbers, and actionable onboarding guidance.
     """
+    from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
+    from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
+    from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
+
+    def _offline(*args, **kwargs):
+        raise WeatherProviderUnavailableError("External weather API offline")
+
+    monkeypatch.setattr(OpenWeatherProvider, "get_current_weather", _offline)
+    monkeypatch.setattr(OpenWeatherProvider, "get_forecast", _offline)
+    monkeypatch.setattr(NASAPowerProvider, "get_climate_summary", _offline)
+
     resp = client.get(
         f"/api/v1/farms/{FARM_EMPTY_ID}/health-snapshot",
         headers={"X-Dev-User-Id": str(USER_1_ID)},
@@ -778,11 +841,22 @@ def test_missing_evidence_brand_new_parcel(client):
 # 3. STALE EVIDENCE SNAPSHOT TEST (CONTRACT EXAMPLE C)
 # =============================================================================
 
-def test_stale_observation_handling(client):
+def test_stale_observation_handling(client, monkeypatch):
     """
     Verifies that observations older than institutional freshness thresholds
     are correctly flagged as STALE with accurate data_age_days metadata.
     """
+    from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
+    from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
+    from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
+
+    def _offline(*args, **kwargs):
+        raise WeatherProviderUnavailableError("External weather API offline")
+
+    monkeypatch.setattr(OpenWeatherProvider, "get_current_weather", _offline)
+    monkeypatch.setattr(OpenWeatherProvider, "get_forecast", _offline)
+    monkeypatch.setattr(NASAPowerProvider, "get_climate_summary", _offline)
+
     resp = client.get(
         f"/api/v1/farms/{FARM_STALE_ID}/health-snapshot",
         headers={"X-Dev-User-Id": str(USER_1_ID)},

@@ -5,7 +5,6 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy.orm import Session
 from shapely.geometry import shape
 
-from cropnet.services.api.app.models.soil_and_farm import FarmModel
 from cropnet.services.api.app.models.weather import (
     FarmWeatherSnapshotModel,
     FarmClimateSummaryModel
@@ -16,21 +15,32 @@ from cropnet.services.api.app.schemas.weather import (
     SeasonalClimateSummary,
     HistoricalWeatherRecord
 )
+from cropnet.services.api.app.services.weather_providers.base import WeatherProviderUnavailableError
 from cropnet.services.api.app.services.weather_providers.openweather import OpenWeatherProvider
 from cropnet.services.api.app.services.weather_providers.nasa_power import NASAPowerProvider
 
 logger = logging.getLogger(__name__)
 
 # In-memory caches for fast local dev & test isolation
-_CURRENT_WEATHER_CACHE: Dict[str, Dict[str, Any]] = {} # farm_id -> { "data": CurrentWeatherObservation, "cached_at": datetime }
-_FORECAST_CACHE: Dict[str, Dict[str, Any]] = {} # farm_id -> { "data": FarmWeatherForecastResponse, "cached_at": datetime }
-_CLIMATE_CACHE: Dict[str, Dict[str, Any]] = {} # farm_id -> { "data": SeasonalClimateSummary, "cached_at": datetime }
+_CURRENT_WEATHER_CACHE: Dict[str, Dict[str, Any]] = {}
+_FORECAST_CACHE: Dict[str, Dict[str, Any]] = {}
+_CLIMATE_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _is_synthetic_source(source: Optional[str]) -> bool:
+    s = (source or "").lower()
+    return "(simulated)" in s or "(calibrated" in s or "mock" in s
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
 class WeatherService:
     """
     Orchestration service for farm-specific weather, forecasts, and climate summaries.
-    Enforces sensible caching policies and PostgreSQL database persistence.
+    Enforces honest cache freshness disclosure, rejects synthetic fixtures, and raises
+    WeatherProviderUnavailableError when neither live nor cached genuine data is available.
     """
 
     CURRENT_WEATHER_TTL_MINUTES = 20
@@ -43,15 +53,19 @@ class WeatherService:
 
     def _extract_farm_coordinates(self, farm: Dict[str, Any]) -> tuple[float, float]:
         """
-        Extract representative centroid latitude and longitude from farm dictionary or model.
+        Extract representative centroid latitude and longitude from farm dictionary.
+        Raises ValueError if coordinates are unavailable (never fabricates Baramati coords).
         """
-        lat = farm.get("centroid_latitude") or farm.get("latitude")
-        lon = farm.get("centroid_longitude") or farm.get("longitude")
+        lat = farm.get("centroid_latitude")
+        if lat is None:
+            lat = farm.get("latitude")
+        lon = farm.get("centroid_longitude")
+        if lon is None:
+            lon = farm.get("longitude")
 
         if lat is not None and lon is not None:
             return float(lat), float(lon)
 
-        # Fallback to computing centroid from geometry if present
         geom = farm.get("geometry") or farm.get("geometry_geojson")
         if geom and "coordinates" in geom:
             try:
@@ -61,8 +75,54 @@ class WeatherService:
             except Exception as e:
                 logger.warning("Failed to derive centroid from polygon geometry: %s", e)
 
-        # Regional fallback: Baramati pilot center
-        return 18.18, 74.53
+        raise ValueError("Farm coordinates or geometry are unavailable; cannot query weather provider.")
+
+    def _load_db_current(self, farm_id: str, db: Optional[Session], now: datetime) -> Optional[CurrentWeatherObservation]:
+        if db is None:
+            return None
+        try:
+            rows = (
+                db.query(FarmWeatherSnapshotModel)
+                .filter(
+                    FarmWeatherSnapshotModel.farm_id == farm_id,
+                    FarmWeatherSnapshotModel.snapshot_type == "current"
+                )
+                .order_by(FarmWeatherSnapshotModel.observation_time.desc())
+                .limit(5)
+                .all()
+            )
+            for row in rows:
+                if _is_synthetic_source(row.source):
+                    continue
+                if row.temperature is None or row.humidity is None:
+                    continue
+                obs_dt = _ensure_utc(row.observation_time)
+                age_sec = max(0, int((now - obs_dt).total_seconds()))
+                freshness = "cached_fresh" if age_sec < (self.CURRENT_WEATHER_TTL_MINUTES * 60) else "cached_stale"
+                return CurrentWeatherObservation(
+                    farm_id=farm_id,
+                    source=row.source,
+                    data_type="observed",
+                    observation_time=obs_dt,
+                    retrieval_time=_ensure_utc(row.created_at) if row.created_at else obs_dt,
+                    temperature_c=float(row.temperature),
+                    feels_like_c=float(row.feels_like if row.feels_like is not None else row.temperature),
+                    temperature_min_c=float(row.temperature_min if row.temperature_min is not None else row.temperature),
+                    temperature_max_c=float(row.temperature_max if row.temperature_max is not None else row.temperature),
+                    humidity_percent=float(row.humidity),
+                    wind_speed_ms=float(row.wind_speed or 0.0),
+                    wind_direction_deg=row.wind_direction,
+                    precipitation_mm=float(row.precipitation_mm or 0.0),
+                    weather_condition=row.weather_condition or "Unknown",
+                    weather_description=row.weather_description or "cached observation",
+                    weather_icon=row.weather_icon or "03d",
+                    is_cached=True,
+                    cache_age_seconds=age_sec,
+                    data_freshness=freshness,
+                )
+        except Exception as e:
+            logger.debug("DB current weather lookup error: %s", e)
+        return None
 
     # ==========================================
     # 1. CURRENT WEATHER
@@ -74,69 +134,48 @@ class WeatherService:
         force_refresh: bool = False
     ) -> CurrentWeatherObservation:
         """
-        Retrieve live observed weather. Uses cached snapshot if fresher than 20 minutes.
+        Retrieve observed weather. Uses cached snapshot only while fresh (< 20 min) or as
+        explicitly labeled stale cache when live provider is unavailable.
         """
         farm_id = str(farm["id"])
         now = datetime.now(timezone.utc)
 
-        # 1. Check in-memory cache
         if not force_refresh and farm_id in _CURRENT_WEATHER_CACHE:
             entry = _CURRENT_WEATHER_CACHE[farm_id]
-            cached_at = entry["cached_at"]
-            age_sec = int((now - cached_at).total_seconds())
-            if age_sec < (self.CURRENT_WEATHER_TTL_MINUTES * 60):
-                cached_obs: CurrentWeatherObservation = entry["data"]
-                return cached_obs.model_copy(update={"is_cached": True, "cache_age_seconds": age_sec})
-
-        # 2. Check Database if available
-        if not force_refresh and db is not None:
-            try:
-                latest_db = (
-                    db.query(FarmWeatherSnapshotModel)
-                    .filter(
-                        FarmWeatherSnapshotModel.farm_id == farm_id,
-                        FarmWeatherSnapshotModel.snapshot_type == "current"
+            cached_obs: CurrentWeatherObservation = entry["data"]
+            if not _is_synthetic_source(cached_obs.source):
+                obs_utc = _ensure_utc(cached_obs.observation_time)
+                age_sec = max(0, int((now - obs_utc).total_seconds()))
+                if age_sec < (self.CURRENT_WEATHER_TTL_MINUTES * 60):
+                    return cached_obs.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_fresh"}
                     )
-                    .order_by(FarmWeatherSnapshotModel.observation_time.desc())
-                    .first()
-                )
-                if latest_db:
-                    db_time = latest_db.observation_time.replace(tzinfo=timezone.utc) if latest_db.observation_time.tzinfo is None else latest_db.observation_time
-                    age_sec = int((now - db_time).total_seconds())
-                    if age_sec < (self.CURRENT_WEATHER_TTL_MINUTES * 60):
-                        obs = CurrentWeatherObservation(
-                            farm_id=farm_id,
-                            source=latest_db.source,
-                            data_type="observed",
-                            observation_time=db_time,
-                            retrieval_time=now,
-                            temperature_c=latest_db.temperature or 25.0,
-                            feels_like_c=latest_db.feels_like or 25.0,
-                            temperature_min_c=latest_db.temperature_min or 20.0,
-                            temperature_max_c=latest_db.temperature_max or 30.0,
-                            humidity_percent=latest_db.humidity or 50.0,
-                            wind_speed_ms=latest_db.wind_speed or 2.0,
-                            wind_direction_deg=latest_db.wind_direction,
-                            precipitation_mm=latest_db.precipitation_mm or 0.0,
-                            weather_condition=latest_db.weather_condition or "Clouds",
-                            weather_description=latest_db.weather_description or "cloudy",
-                            weather_icon=latest_db.weather_icon or "03d",
-                            is_cached=True,
-                            cache_age_seconds=age_sec
-                        )
-                        _CURRENT_WEATHER_CACHE[farm_id] = {"data": obs, "cached_at": now - timedelta(seconds=age_sec)}
-                        return obs
-            except Exception as e:
-                logger.debug("DB current weather lookup error: %s", e)
 
-        # 3. Query Provider Live
+        if not force_refresh:
+            db_obs = self._load_db_current(farm_id, db, now)
+            if db_obs and db_obs.data_freshness == "cached_fresh":
+                _CURRENT_WEATHER_CACHE[farm_id] = {"data": db_obs, "cached_at": db_obs.observation_time}
+                return db_obs
+
         lat, lon = self._extract_farm_coordinates(farm)
-        observation = self.openweather_provider.get_current_weather(farm_id, lat, lon)
+        try:
+            observation = self.openweather_provider.get_current_weather(farm_id, lat, lon)
+        except WeatherProviderUnavailableError:
+            db_stale = self._load_db_current(farm_id, db, now)
+            if db_stale:
+                return db_stale
+            if farm_id in _CURRENT_WEATHER_CACHE:
+                old_obs: CurrentWeatherObservation = _CURRENT_WEATHER_CACHE[farm_id]["data"]
+                if not _is_synthetic_source(old_obs.source):
+                    age_sec = max(0, int((now - _ensure_utc(old_obs.observation_time)).total_seconds()))
+                    return old_obs.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_stale"}
+                    )
+            raise
 
-        # 4. Cache in memory
+        observation = observation.model_copy(update={"data_freshness": "live", "is_cached": False})
         _CURRENT_WEATHER_CACHE[farm_id] = {"data": observation, "cached_at": now}
 
-        # 5. Persist to Database
         if db is not None:
             try:
                 db_model = FarmWeatherSnapshotModel(
@@ -166,6 +205,36 @@ class WeatherService:
 
         return observation
 
+    def _load_db_forecast(self, farm_id: str, db: Optional[Session], now: datetime) -> Optional[FarmWeatherForecastResponse]:
+        if db is None:
+            return None
+        try:
+            rows = (
+                db.query(FarmWeatherSnapshotModel)
+                .filter(
+                    FarmWeatherSnapshotModel.farm_id == farm_id,
+                    FarmWeatherSnapshotModel.snapshot_type == "forecast"
+                )
+                .order_by(FarmWeatherSnapshotModel.observation_time.desc())
+                .limit(5)
+                .all()
+            )
+            for row in rows:
+                if _is_synthetic_source(row.source) or not row.payload_json:
+                    continue
+                fc = FarmWeatherForecastResponse.model_validate(row.payload_json)
+                if _is_synthetic_source(fc.source):
+                    continue
+                ret_utc = _ensure_utc(fc.retrieval_time)
+                age_sec = max(0, int((now - ret_utc).total_seconds()))
+                freshness = "cached_fresh" if age_sec < (self.FORECAST_TTL_HOURS * 3600) else "cached_stale"
+                return fc.model_copy(
+                    update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": freshness}
+                )
+        except Exception as e:
+            logger.debug("DB forecast lookup error: %s", e)
+        return None
+
     # ==========================================
     # 2. SHORT-TERM FORECAST
     # ==========================================
@@ -176,27 +245,47 @@ class WeatherService:
         force_refresh: bool = False
     ) -> FarmWeatherForecastResponse:
         """
-        Retrieve 5-day / 3-hour forecast. Uses cached forecast if fresher than 3 hours.
+        Retrieve 5-day / 3-hour forecast. Uses cached forecast while fresh (< 3 hours) or
+        explicitly labeled stale cache when upstream fails.
         """
         farm_id = str(farm["id"])
         now = datetime.now(timezone.utc)
 
-        # 1. Check in-memory cache
         if not force_refresh and farm_id in _FORECAST_CACHE:
             entry = _FORECAST_CACHE[farm_id]
-            age_sec = (now - entry["cached_at"]).total_seconds()
-            if age_sec < (self.FORECAST_TTL_HOURS * 3600):
-                cached_fc: FarmWeatherForecastResponse = entry["data"]
-                return cached_fc.model_copy(update={"is_cached": True})
+            cached_fc: FarmWeatherForecastResponse = entry["data"]
+            if not _is_synthetic_source(cached_fc.source):
+                age_sec = max(0, int((now - _ensure_utc(cached_fc.retrieval_time)).total_seconds()))
+                if age_sec < (self.FORECAST_TTL_HOURS * 3600):
+                    return cached_fc.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_fresh"}
+                    )
 
-        # 2. Query Provider Live
+        if not force_refresh:
+            db_fc = self._load_db_forecast(farm_id, db, now)
+            if db_fc and db_fc.data_freshness == "cached_fresh":
+                _FORECAST_CACHE[farm_id] = {"data": db_fc, "cached_at": db_fc.retrieval_time}
+                return db_fc
+
         lat, lon = self._extract_farm_coordinates(farm)
-        forecast_resp = self.openweather_provider.get_forecast(farm_id, lat, lon)
+        try:
+            forecast_resp = self.openweather_provider.get_forecast(farm_id, lat, lon)
+        except WeatherProviderUnavailableError:
+            db_stale = self._load_db_forecast(farm_id, db, now)
+            if db_stale:
+                return db_stale
+            if farm_id in _FORECAST_CACHE:
+                old_fc: FarmWeatherForecastResponse = _FORECAST_CACHE[farm_id]["data"]
+                if not _is_synthetic_source(old_fc.source):
+                    age_sec = max(0, int((now - _ensure_utc(old_fc.retrieval_time)).total_seconds()))
+                    return old_fc.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_stale"}
+                    )
+            raise
 
-        # 3. Cache in memory
+        forecast_resp = forecast_resp.model_copy(update={"data_freshness": "live", "is_cached": False})
         _FORECAST_CACHE[farm_id] = {"data": forecast_resp, "cached_at": now}
 
-        # 4. Persist forecast snapshot to database
         if db is not None:
             try:
                 first_summary = forecast_resp.daily_summaries[0] if forecast_resp.daily_summaries else None
@@ -225,6 +314,33 @@ class WeatherService:
 
         return forecast_resp
 
+    def _load_db_climate(self, farm_id: str, db: Optional[Session], now: datetime) -> Optional[SeasonalClimateSummary]:
+        if db is None:
+            return None
+        try:
+            rows = (
+                db.query(FarmClimateSummaryModel)
+                .filter(FarmClimateSummaryModel.farm_id == farm_id)
+                .order_by(FarmClimateSummaryModel.created_at.desc())
+                .limit(5)
+                .all()
+            )
+            for db_climate in rows:
+                if _is_synthetic_source(db_climate.source) or not db_climate.payload_json:
+                    continue
+                summary = SeasonalClimateSummary.model_validate(db_climate.payload_json)
+                if _is_synthetic_source(summary.source):
+                    continue
+                created_utc = _ensure_utc(db_climate.created_at) if db_climate.created_at else _ensure_utc(summary.retrieval_time)
+                age_sec = max(0, int((now - created_utc).total_seconds()))
+                freshness = "cached_fresh" if (now - created_utc).days < self.CLIMATE_TTL_DAYS else "cached_stale"
+                return summary.model_copy(
+                    update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": freshness}
+                )
+        except Exception as e:
+            logger.debug("DB climate lookup error: %s", e)
+        return None
+
     # ==========================================
     # 3. SEASONAL CLIMATE SUMMARY (NASA POWER)
     # ==========================================
@@ -235,44 +351,48 @@ class WeatherService:
         force_refresh: bool = False
     ) -> SeasonalClimateSummary:
         """
-        Retrieve 30-year agro-climate summary from NASA POWER.
-        Cached heavily (30 days) to prevent redundant queries.
+        Retrieve 30-year agro-climate summary from NASA POWER with explicit 30-day TTL
+        and stale cache retention if upstream is temporarily offline.
         """
         farm_id = str(farm["id"])
         now = datetime.now(timezone.utc)
 
-        # 1. Check in-memory cache
         if not force_refresh and farm_id in _CLIMATE_CACHE:
             entry = _CLIMATE_CACHE[farm_id]
-            age_days = (now - entry["cached_at"]).days
-            if age_days < self.CLIMATE_TTL_DAYS:
-                cached_cl: SeasonalClimateSummary = entry["data"]
-                return cached_cl.model_copy(update={"is_cached": True})
+            cached_cl: SeasonalClimateSummary = entry["data"]
+            if not _is_synthetic_source(cached_cl.source):
+                ret_utc = _ensure_utc(cached_cl.retrieval_time)
+                if (now - ret_utc).days < self.CLIMATE_TTL_DAYS:
+                    age_sec = max(0, int((now - ret_utc).total_seconds()))
+                    return cached_cl.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_fresh"}
+                    )
 
-        # 2. Check Database
-        if not force_refresh and db is not None:
-            try:
-                db_climate = (
-                    db.query(FarmClimateSummaryModel)
-                    .filter(FarmClimateSummaryModel.farm_id == farm_id)
-                    .order_by(FarmClimateSummaryModel.created_at.desc())
-                    .first()
-                )
-                if db_climate and db_climate.payload_json:
-                    summary = SeasonalClimateSummary.model_validate(db_climate.payload_json)
-                    _CLIMATE_CACHE[farm_id] = {"data": summary, "cached_at": now}
-                    return summary.model_copy(update={"is_cached": True})
-            except Exception as e:
-                logger.debug("DB climate lookup error: %s", e)
+        if not force_refresh:
+            db_cl = self._load_db_climate(farm_id, db, now)
+            if db_cl and db_cl.data_freshness == "cached_fresh":
+                _CLIMATE_CACHE[farm_id] = {"data": db_cl, "cached_at": db_cl.retrieval_time}
+                return db_cl
 
-        # 3. Query Provider Live
         lat, lon = self._extract_farm_coordinates(farm)
-        climate_summary = self.nasa_power_provider.get_climate_summary(farm_id, lat, lon)
+        try:
+            climate_summary = self.nasa_power_provider.get_climate_summary(farm_id, lat, lon)
+        except WeatherProviderUnavailableError:
+            db_stale = self._load_db_climate(farm_id, db, now)
+            if db_stale:
+                return db_stale
+            if farm_id in _CLIMATE_CACHE:
+                old_cl: SeasonalClimateSummary = _CLIMATE_CACHE[farm_id]["data"]
+                if not _is_synthetic_source(old_cl.source):
+                    age_sec = max(0, int((now - _ensure_utc(old_cl.retrieval_time)).total_seconds()))
+                    return old_cl.model_copy(
+                        update={"is_cached": True, "cache_age_seconds": age_sec, "data_freshness": "cached_stale"}
+                    )
+            raise
 
-        # 4. Cache in memory
+        climate_summary = climate_summary.model_copy(update={"data_freshness": "live", "is_cached": False})
         _CLIMATE_CACHE[farm_id] = {"data": climate_summary, "cached_at": now}
 
-        # 5. Persist to Database
         if db is not None:
             try:
                 db_summary = FarmClimateSummaryModel(
@@ -327,6 +447,8 @@ class WeatherService:
                     .all()
                 )
                 for row in db_rows:
+                    if _is_synthetic_source(row.source):
+                        continue
                     records.append(HistoricalWeatherRecord(
                         id=row.id,
                         farm_id=row.farm_id,

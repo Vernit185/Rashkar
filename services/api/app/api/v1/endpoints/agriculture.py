@@ -212,6 +212,63 @@ def evaluate_farm_intelligence(
         except Exception as exc:
             logger.warning("Failed to fuse confirmed laboratory soil measurements into farm evaluation payload: %s", exc)
 
+    if payload.farm_id and db is not None:
+        try:
+            from cropnet.services.api.app.models.water import WaterTestReportModel, WaterMeasurementModel
+
+            water_rows = (
+                db.query(WaterMeasurementModel)
+                .join(WaterTestReportModel, WaterMeasurementModel.report_id == WaterTestReportModel.id)
+                .filter(
+                    WaterMeasurementModel.farm_id == str(payload.farm_id),
+                    WaterTestReportModel.review_status == "CONFIRMED",
+                    WaterMeasurementModel.verification_status.in_(["FARMER_CONFIRMED", "FARMER_CORRECTED"]),
+                )
+                .order_by(WaterTestReportModel.confirmed_at.desc(), WaterMeasurementModel.created_at.desc())
+                .all()
+            )
+            if water_rows:
+                latest_w = {}
+                for w in water_rows:
+                    if w.parameter_key not in latest_w:
+                        latest_w[w.parameter_key] = w
+
+                def _wval(k: str) -> Optional[float]:
+                    m = latest_w.get(k)
+                    if not m:
+                        return None
+                    return m.farmer_corrected_value if m.farmer_corrected_value is not None else (
+                        m.normalized_value if m.normalized_value is not None else m.original_value
+                    )
+
+                w_updates: Dict[str, Any] = {}
+                if payload.irrigation_water_ec_ds_m is None and "electrical_conductivity" in latest_w:
+                    ec_w = _wval("electrical_conductivity")
+                    if ec_w is not None and 0.0 <= ec_w <= 25.0:
+                        w_updates["irrigation_water_ec_ds_m"] = ec_w
+                        w_updates["irrigation_water_salinity_tested"] = True
+                if payload.irrigation_water_boron_mg_l is None and "boron" in latest_w:
+                    b_w = _wval("boron")
+                    if b_w is not None and 0.0 <= b_w <= 50.0:
+                        w_updates["irrigation_water_boron_mg_l"] = b_w
+                if payload.irrigation_water_sar is None and "sar" in latest_w:
+                    sar_w = _wval("sar")
+                    if sar_w is not None and 0.0 <= sar_w <= 100.0:
+                        w_updates["irrigation_water_sar"] = sar_w
+                if payload.irrigation_water_rsc_meq_l is None and "rsc" in latest_w:
+                    rsc_w = _wval("rsc")
+                    if rsc_w is not None and 0.0 <= rsc_w <= 50.0:
+                        w_updates["irrigation_water_rsc_meq_l"] = rsc_w
+                if payload.irrigation_water_ph is None and "ph" in latest_w:
+                    ph_w = _wval("ph")
+                    if ph_w is not None and 3.0 <= ph_w <= 11.0:
+                        w_updates["irrigation_water_ph"] = ph_w
+
+                if w_updates:
+                    payload = payload.model_copy(update=w_updates)
+        except Exception as exc:
+            logger.warning("Failed to fuse confirmed laboratory water measurements into farm evaluation payload: %s", exc)
+
     resp = decision_engine.evaluate_farm(ctx=payload, db=db, user_id=str(current_user.user_id))
     record_decision_owner(
         resp.decision_id,
@@ -246,12 +303,18 @@ def process_decision_followup(
     Enforces decision ownership before allowing re-evaluation.
     """
     _verify_decision_access(payload.decision_id, current_user, db)
-    updated_decision = decision_engine.process_followup_answers(
-        decision_id=payload.decision_id,
-        answers=payload.answers,
-        db=db,
-        user_id=str(current_user.user_id)
-    )
+    try:
+        updated_decision = decision_engine.process_followup_answers(
+            decision_id=payload.decision_id,
+            answers=payload.answers,
+            db=db,
+            user_id=str(current_user.user_id)
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc)
+        )
     if not updated_decision:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -298,7 +361,13 @@ def process_agricultural_conversation(
     Enforces caller ownership of the underlying decision.
     """
     _verify_decision_access(payload.decision_id, current_user, db)
-    result = explanation_service.handle_conversation(req=payload, db=db)
+    try:
+        result = explanation_service.handle_conversation(req=payload, db=db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc)
+        )
     if not result:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

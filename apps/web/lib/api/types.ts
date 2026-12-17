@@ -312,23 +312,128 @@ export interface FarmHealthSnapshot {
 
 // ── Water Intelligence ───────────────────────────────────────────────────────
 
+export type WaterSourceType =
+  | "borewell"
+  | "open_well"
+  | "canal"
+  | "river"
+  | "reservoir"
+  | "farm_pond"
+  | "rainwater_harvesting"
+  | "other";
+
+export type SeasonalAvailability =
+  | "perennial"
+  | "seasonal_monsoon"
+  | "seasonal_winter"
+  | "summer_dry"
+  | "kharif_only"
+  | "rabi_only";
+
 export interface WaterSource {
   id: string;
   farm_id: string;
   name: string;
-  source_type: "well" | "borewell" | "canal" | "river" | "farm_pond" | "tanker" | "other";
-  capacity_status?: string;
-  is_perennial?: boolean;
-  notes?: string;
+  source_type: WaterSourceType;
+  location_description?: string | null;
+  seasonal_availability: SeasonalAvailability | string;
+  reliability: "reliable" | "moderate" | "intermittent" | "unreliable" | string;
+  daily_available_hours?: number | null;
+  irrigation_method: "drip" | "sprinkler" | "furrow" | "flood" | "basin" | "other" | string;
+  measured_capacity_lph?: number | null;
+  capacity_provenance?: string;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WaterSourceCreatePayload {
+  name: string;
+  source_type: WaterSourceType;
+  location_description?: string | null;
+  seasonal_availability?: SeasonalAvailability;
+  reliability?: "reliable" | "moderate" | "intermittent" | "unreliable";
+  daily_available_hours?: number | null;
+  irrigation_method?: "drip" | "sprinkler" | "furrow" | "flood" | "basin" | "other";
+  measured_capacity_lph?: number | null;
+}
+
+export interface WaterMeasurementItem {
+  id: string;
+  parameter_key: string;
+  original_parameter_name: string;
+  original_value?: number | null;
+  original_value_text?: string | null;
+  original_unit: string;
+  normalized_value?: number | null;
+  normalized_unit?: string | null;
+  analytical_method?: string | null;
+  verification_status: string;
+  farmer_corrected_value?: number | null;
+  farmer_notes?: string | null;
+  provenance: string;
+}
+
+export interface WaterMeasurementInputPayload {
+  parameter_key: string;
+  original_value: number;
+  original_unit: string;
+  original_parameter_name?: string;
+  analytical_method?: string;
+}
+
+export interface WaterCalculatedIndicators {
+  sar?: number | null;
+  sar_status: string;
+  rsc?: number | null;
+  rsc_status: string;
+  inputs_used: Record<string, any>;
+  calculation_notes: string[];
+}
+
+export interface WaterReportDetail {
+  id: string;
+  farm_id: string;
+  water_source_id?: string | null;
+  original_filename: string;
+  file_size_bytes?: number | null;
+  laboratory_name?: string | null;
+  lab_number?: string | null;
+  report_date?: string | null;
+  sample_collection_date?: string | null;
+  sampling_location?: string | null;
+  extraction_status: string;
+  review_status: string;
+  reviewed_at?: string | null;
+  confirmed_at?: string | null;
+  measurements: WaterMeasurementItem[];
+  calculated_indices: WaterCalculatedIndicators;
+  upload_timestamp: string;
+}
+
+export interface WaterRuleEvaluationItem {
+  parameter_key: string;
+  parameter_name: string;
+  observed_value?: number | null;
+  observed_unit?: string | null;
+  hazard_level: string;
+  hazard_title: string;
+  rule_id: string;
+  source_citation: string;
+  applicable_standard: string;
+  management_guidance: string;
+  scope_and_limitations: string;
 }
 
 export interface WaterEvaluation {
-  evaluation_id: string;
   farm_id: string;
-  suitability: string;
-  bis_standard_compliance: boolean;
-  cssri_category?: string;
-  actionable_recommendations: string[];
+  water_source_id?: string | null;
+  evaluation_timestamp: string;
+  evaluations: WaterRuleEvaluationItem[];
+  calculated_indices: WaterCalculatedIndicators;
+  soil_drainage_caution: string;
+  crop_sensitivity_overview: Record<string, string>;
+  regional_cgwb_context: Record<string, string>;
   disclaimer: string;
 }
 
@@ -552,28 +657,125 @@ export interface FarmHeatRiskResponse {
 
 // ── Crops Catalogue ──────────────────────────────────────────────────────────
 
-export interface Crop {
+export interface CropCatalogSummary {
   id: string;
-  crop_name: string;
-  botanical_name?: string;
+  common_name: string;
+  scientific_name: string;
+  marathi_name?: string | null;
+  hindi_name?: string | null;
   category: string;
-  season?: string;
-  water_requirement_mm?: number;
-  soil_preference?: string;
-  ph_min?: number;
-  ph_max?: number;
-  description?: string;
+  crop_type: string;
+  typical_duration_days_min?: number | null;
+  typical_duration_days_max?: number | null;
+  recommended_varieties?: string[] | null;
+  primary_source_org?: string | null;
+  degraded_mode?: boolean;
+  data_source_mode?: string;
 }
 
-export interface CropRequirement {
-  crop_id: string;
-  ph_min?: number;
-  ph_max?: number;
-  preferred_texture?: string[];
-  annual_water_requirement_mm?: number;
-  temperature_min_c?: number;
-  temperature_max_c?: number;
-  critical_stages?: string[];
+export type Crop = CropCatalogSummary;
+
+export interface CropSeasonRequirement {
+  season_name: string;
+  is_primary_season: boolean;
+  planting_window_maharashtra: string;
+  harvesting_window_maharashtra: string;
+  duration_days_min: number;
+  duration_days_max: number;
+  planting_calendar_by_region?: Record<string, string> | null;
+  source_id?: string | null;
+}
+
+export interface CropSoilRequirements {
+  preferred_textures: string[];
+  acceptable_textures: string[];
+  ph_optimum_min?: number | null;
+  ph_optimum_max?: number | null;
+  ph_best_suited_min?: number | null;
+  ph_best_suited_max?: number | null;
+  ph_tolerable_min?: number | null;
+  ph_tolerable_max?: number | null;
+  ph_context_notes?: string | null;
+  drainage_requirement: string;
+  salinity_sensitivity: string;
+  min_soil_depth_cm: number;
+  evidence_status?: string | null;
+  unverified_parameters?: string[] | null;
+  source_id?: string | null;
+}
+
+export interface CropClimateRequirements {
+  temp_optimum_min_c: number;
+  temp_optimum_max_c: number;
+  temp_tolerable_min_c?: number | null;
+  temp_tolerable_max_c?: number | null;
+  annual_rainfall_min_mm?: number | null;
+  annual_rainfall_max_mm?: number | null;
+  frost_sensitivity: string;
+  heat_sensitivity: string;
+  evidence_status?: string | null;
+  source_id?: string | null;
+}
+
+export interface CropWaterRequirements {
+  annual_water_requirement_mm_min?: number | null;
+  annual_water_requirement_mm_max?: number | null;
+  rainfed_suitable: boolean;
+  irrigation_dependency: string;
+  critical_growth_stages: string[];
+  waterlogging_sensitivity: string;
+  drought_sensitivity: string;
+  evidence_status?: string | null;
+  source_id?: string | null;
+}
+
+export interface CropRegionalSuitability {
+  taluka: string;
+  district: string;
+  suitability_status: string;
+  agronomic_rationale: string;
+  limiting_factors?: string[] | null;
+  evidence_status?: string | null;
+  source_id?: string | null;
+}
+
+export interface CropFullProfile {
+  id: string;
+  common_name: string;
+  scientific_name: string;
+  marathi_name?: string | null;
+  hindi_name?: string | null;
+  category: string;
+  crop_type: string;
+  typical_duration_days_min?: number | null;
+  typical_duration_days_max?: number | null;
+  recommended_varieties: string[];
+  soil?: CropSoilRequirements | null;
+  climate?: CropClimateRequirements | null;
+  seasons: CropSeasonRequirement[];
+  water?: CropWaterRequirements | null;
+  regional_suitability: CropRegionalSuitability[];
+  sources: Array<{
+    id: string;
+    organization: string;
+    publication_title: string;
+    publication_year?: number | null;
+    section_or_pages?: string | null;
+    evidence_quality: string;
+  }>;
+  degraded_mode?: boolean;
+  data_source_mode?: string;
+}
+
+export type CropRequirement = CropFullProfile;
+
+export interface MaharashtraSeasonCalendar {
+  season_name: string;
+  marathi_name: string;
+  period_months: string;
+  primary_crops: string[];
+  rainfall_dependency: string;
+  description: string;
 }
 
 // ── Government Schemes ───────────────────────────────────────────────────────
@@ -652,25 +854,61 @@ export interface FollowUpQuestion {
   priority: number;
   question_text_en: string;
   question_text_mr: string;
-  question_type: "choice" | "numeric" | "boolean";
-  options?: string[];
+  question_type: "choice" | "numeric" | "boolean" | "text" | string;
+  options?: string[] | null;
   agronomic_rationale?: string;
 }
+
+export type DecisionStateCode =
+  | "VERIFIED_SUITABLE"
+  | "REGIONAL_SCREENING_ONLY"
+  | "CONDITIONALLY_SUITABLE_PENDING_DATA"
+  | "REQUIRES_REGIONAL_VALIDATION"
+  | "UNSUITABLE_VERIFIED_CONSTRAINT"
+  | "ABSTAIN_INSUFFICIENT_EVIDENCE";
 
 export interface CropEvaluationOutcome {
   crop_id: string;
   common_name: string;
   scientific_name: string;
   marathi_name?: string | null;
-  decision_state: string; // RECOMMENDED | CONDITIONALLY_SUITABLE | REGIONAL_SCREENING_ONLY | NOT_RECOMMENDED | DISQUALIFIED | ABSTAIN_INSUFFICIENT_DATA
+  decision_state: DecisionStateCode | string;
   is_disqualified: boolean;
   limiting_factors: string[];
   reproductive_risk_warnings: string[];
+  irrigation_guidance?: Record<string, any> | null;
+  pomegranate_daily_water?: Record<string, any> | null;
   missing_information: string[];
+  unsupported_parameters?: string[];
   uncertainty_notes: string[];
+  suitability_rank?: number | null;
+  evidence_confidence?: string | null;
+  ranking_rationale?: string | null;
   applied_rules?: AppliedRuleRecord[];
   citations?: CitationMetadata[];
   explanation: string;
+}
+
+export interface FarmEvaluationRequest {
+  farm_id?: string;
+  latitude?: number;
+  longitude?: number;
+  taluka?: string;
+  district?: string;
+  soil_ph?: number;
+  soil_organic_carbon_pct?: number;
+  soil_texture?: string;
+  soil_depth_cm?: number;
+  drainage?: string;
+  electrical_conductivity_ds_m?: number;
+  irrigation_available?: boolean;
+  irrigation_source?: string;
+  irrigation_capacity?: string;
+  target_crops?: string[];
+  target_season?: string;
+  proposed_sowing_date?: string;
+  user_query?: string;
+  language?: "en" | "mr" | string;
 }
 
 export interface StructuredAdvisoryCard {

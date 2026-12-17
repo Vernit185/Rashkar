@@ -75,6 +75,7 @@ class FarmContextInput(BaseModel):
     drainage: Optional[str] = Field(None, description="Drainage condition (e.g. Well-drained, Moderate, Poor / Waterlogged)")
     water_table_depth: Optional[str] = Field(None, description="Water table depth category ('deep', 'moderate', 'high', 'shallow')")
     water_table_depth_m: Optional[float] = Field(None, ge=0.0, le=100.0, description="Measured water table depth in meters")
+    subsoil_hardpan: Optional[bool] = Field(None, description="Confirmed impermeable subsoil hardpan or rock lens")
     standing_water_days: Optional[int] = Field(None, ge=0, le=60, description="Days standing water persists after rainfall")
     electrical_conductivity_ds_m: Optional[float] = Field(None, ge=0.0, le=30.0, description="Soil EC in dS/m (1:2 extract)")
     
@@ -112,7 +113,12 @@ class FarmContextInput(BaseModel):
     actual_recorded_rain_mm: Optional[float] = Field(None, ge=0.0, le=1000.0, description="Actual recorded soaking rainfall before sowing (mm)")
     monsoon_arrived: Optional[bool] = Field(None, description="Whether South-West Monsoon has officially arrived")
 
-    # Real-time weather & forecast
+    # Real-time weather, rainfall & irrigation quality
+    annual_rainfall_mm: Optional[float] = Field(None, ge=0.0, le=6000.0, description="Observed or climatological annual rainfall at farm in mm")
+    irrigation_water_sar: Optional[float] = Field(None, ge=0.0, le=100.0, description="Irrigation water Sodium Adsorption Ratio (SAR)")
+    irrigation_water_boron_mg_l: Optional[float] = Field(None, ge=0.0, le=50.0, description="Irrigation water Boron concentration in mg/L")
+    irrigation_water_rsc_meq_l: Optional[float] = Field(None, ge=0.0, le=50.0, description="Irrigation water Residual Sodium Carbonate (RSC) in meq/L")
+    irrigation_water_ph: Optional[float] = Field(None, ge=3.0, le=11.0, description="Irrigation water pH")
     forecast_max_temp_c: Optional[float] = Field(None, description="Forecasted maximum daily temperature in Celsius")
     forecast_min_temp_c: Optional[float] = Field(None, description="Forecasted minimum daily temperature in Celsius")
     reproductive_temp_max_c: Optional[float] = Field(None, description="Maximum daily temperature during reproductive stage in Celsius")
@@ -180,8 +186,14 @@ class CropEvaluationOutcome(BaseModel):
     irrigation_guidance: Optional[Dict[str, Any]] = None
     pomegranate_daily_water: Optional[Dict[str, Any]] = None
     missing_information: List[str] = Field(default_factory=list)
+    unsupported_parameters: List[str] = Field(default_factory=list)
     uncertainty_notes: List[str] = Field(default_factory=list)
     
+    # Transparent deterministic ranking & evidence confidence (Phase 0 Stabilization)
+    suitability_rank: Optional[int] = Field(None, description="Deterministic 1-based ranking position among evaluated candidates")
+    evidence_confidence: Optional[str] = Field(None, description="Evidence confidence level distinct from suitability")
+    ranking_rationale: Optional[str] = Field(None, description="Deterministic rationale for ranking position")
+
     # Provenance
     applied_rules: List[AppliedRuleRecord] = Field(default_factory=list)
     citations: List[CitationMetadata] = Field(default_factory=list)

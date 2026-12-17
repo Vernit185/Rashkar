@@ -9,6 +9,15 @@ from cropnet.services.api.app.schemas.weather import (
 )
 
 
+class WeatherProviderUnavailableError(RuntimeError):
+    """Raised when an external meteorological or climate provider is unavailable."""
+
+    def __init__(self, provider: str, reason: str):
+        self.provider = provider
+        self.reason = reason
+        super().__init__(f"{provider} provider unavailable: {reason}")
+
+
 class WeatherDataProvider(ABC):
     """
     Abstract base interface for meteorological and climate data providers.

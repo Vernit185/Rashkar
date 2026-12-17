@@ -223,7 +223,7 @@ def test_template_fallback_generator_en():
     assert "CropNet Agricultural Advisory" in text
     assert "baramati" in text.lower()
     assert "Pomegranate" in text
-    assert "Regional assessment" in text
+    assert "Conditionally suitable" in text
     assert "diagnostic questions" in text
     assert "###" not in text
     assert "####" not in text
@@ -236,7 +236,7 @@ def test_template_fallback_generator_mr():
     assert "CropNet कृषी सल्ला अहवाल" in text
     assert "baramati" in text.lower() or "बारामती" in text
     assert "डाळिंब" in text
-    assert "प्रादेशिक छाननी" in text
+    assert "सशर्त अनुकूल" in text
     assert "प्रश्नांची उत्तरे" in text
     assert "###" not in text
     assert "####" not in text
@@ -462,8 +462,8 @@ def test_structured_advisory_card_generation():
     assert "Pomegranate" in card.title
     assert len(card.direct_answer) > 10
     assert len(card.what_this_means) > 10
-    assert card.crop_status_code == "REGIONAL_SCREENING_ONLY"
-    assert card.crop_status_label == "Regional assessment — field verification needed"
+    assert card.crop_status_code == "CONDITIONALLY_SUITABLE_PENDING_DATA"
+    assert card.crop_status_label == "Conditionally suitable — pending farm measurements"
     assert len(card.observations) >= 4
     # Check Soil pH observation
     ph_obs = next((o for o in card.observations if "Soil pH" in o.parameter), None)

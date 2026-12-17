@@ -13,7 +13,7 @@ import uuid
 import hashlib
 import logging
 from datetime import datetime
-from typing import Optional, List
+from typing import Any, Optional, List
 from fastapi import (
     APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Query, Response, BackgroundTasks
 )
@@ -301,21 +301,28 @@ def _execute_background_ocr_task(
     content: bytes,
     filename: str,
     content_type: str,
-    db: Optional[Session] = None
+    db_bind: Optional[Any] = None,
 ) -> None:
     """
-    Background worker task executing OCR pipeline without blocking upload response.
-    Updates report status to NEEDS_REVIEW or FAILED upon completion.
-    Creates and closes an isolated SessionLocal instance if no db session passed.
+    Background worker task executing OCR pipeline without reusing the request-scoped Session.
+    Creates and closes an isolated task-local SQLAlchemy Session upon completion.
     """
-    should_close_db = False
-    if db is None:
+    from sqlalchemy.orm import Session as _SASession, sessionmaker as _sessionmaker
+    from sqlalchemy.engine import Engine as _SAEngine
+
+    should_close_db = True
+    if db_bind is not None:
+        if isinstance(db_bind, _SAEngine):
+            _TaskSession = _sessionmaker(autocommit=False, autoflush=False, bind=db_bind)
+            db = _TaskSession()
+        else:
+            db = _SASession(bind=db_bind)
+    else:
         try:
             from cropnet.services.api.app.core.database import SessionLocal
         except ImportError:
             from ...core.database import SessionLocal
         db = SessionLocal()
-        should_close_db = True
 
     try:
         report = db.query(SoilTestReportModel).filter(SoilTestReportModel.id == report_id).first()
@@ -482,14 +489,14 @@ async def upload_soil_report(
     # 8. Snapshot response detail in PROCESSING status for immediate return (<200ms)
     response_detail = _model_to_report_detail(report, signed_url)
 
-    # 9. Enqueue bounded background OCR extraction
+    # 9. Enqueue bounded background OCR extraction (pass engine/bind, NEVER request-scoped db Session)
     background_tasks.add_task(
         _execute_background_ocr_task,
         report_id=report_id,
         content=content,
         filename=filename,
         content_type=content_type,
-        db=db
+        db_bind=db.get_bind(),
     )
 
     return response_detail
