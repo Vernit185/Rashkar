@@ -8,12 +8,31 @@
  * calculations are performed by PostGIS / PyProj on the FastAPI backend upon registration.
  */
 
-import type { GeoJSONPolygon } from "./api/types";
+import type { GeoJSONGeometry, GeoJSONPoint, GeoJSONPolygon } from "./api/types";
 
 export interface LatLngPoint {
   lat: number;
   lng: number;
 }
+
+export const MAHARASHTRA_AGRO_CLIMATIC_ZONES: ReadonlyArray<{
+  code: string;
+  name: string;
+  label: string;
+}> = [
+  { code: "VRL", name: "Very High Rainfall with Lateritic Soils", label: "VRL - Very High Rainfall with Lateritic Soils" },
+  { code: "VRN", name: "Very High Rainfall with Non-Lateritic Soils", label: "VRN - Very High Rainfall with Non-Lateritic Soils" },
+  { code: "GH", name: "Ghat Zone", label: "GH - Ghat Zone" },
+  { code: "TR1", name: "Transition Zone I", label: "TR1 - Transition Zone I" },
+  { code: "TR2", name: "Transition Zone II", label: "TR2 - Transition Zone II" },
+  { code: "SC", name: "Scarcity Zone", label: "SC - Scarcity Zone" },
+  { code: "AR", name: "Assured Rainfall Zone", label: "AR - Assured Rainfall Zone" },
+  { code: "MR", name: "Moderate Rainfall Zone", label: "MR - Moderate Rainfall Zone" },
+  { code: "HRM", name: "High Rainfall with Mixed-Parent-Material Soils", label: "HRM - High Rainfall with Mixed-Parent-Material Soils" },
+];
+
+// Geographic center of Maharashtra for initial viewport positioning (not an administrative boundary claim)
+export const MAHARASHTRA_VIEWPORT_CENTER: [number, number] = [19.65, 75.75];
 
 /**
  * Taluka center coordinates (Pune District Pilot Region)
@@ -112,6 +131,36 @@ export function latLngsToGeoJSONPolygon(latLngs: [number, number][]): GeoJSONPol
     type: "Polygon",
     coordinates: [ring],
   };
+}
+
+export function latLngToGeoJSONPoint(lat: number, lng: number): GeoJSONPoint {
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    throw new Error(`Latitude (${lat}) must be within [-90, 90] (WGS84 / EPSG:4326).`);
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    throw new Error(`Longitude (${lng}) must be within [-180, 180] (WGS84 / EPSG:4326).`);
+  }
+  return {
+    type: "Point",
+    coordinates: [Number(lng.toFixed(7)), Number(lat.toFixed(7))],
+  };
+}
+
+/**
+ * Converts any supported GeoJSON Point, Polygon, or MultiPolygon into [lat, lng] display points.
+ */
+export function geoJSONGeometryToLatLngs(geojson?: GeoJSONGeometry | null): [number, number][] {
+  if (!geojson) return [];
+  if (geojson.type === "Point") {
+    const [lng, lat] = geojson.coordinates;
+    return [[lat, lng]];
+  }
+  if (geojson.type === "MultiPolygon") {
+    const firstRing = geojson.coordinates?.[0]?.[0];
+    if (!firstRing) return [];
+    return geoJSONPolygonToLatLngs({ type: "Polygon", coordinates: [firstRing] });
+  }
+  return geoJSONPolygonToLatLngs(geojson);
 }
 
 /**

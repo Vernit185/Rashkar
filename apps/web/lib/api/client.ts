@@ -1,4 +1,8 @@
 import type {
+  AgroClimaticZoneCatalogItem,
+  AdminBoundarySearchResponse,
+  FarmSpatialAnalysis,
+  GeoJSONGeometry,
   Farm,
   FarmCreate,
   FarmUpdate,
@@ -410,4 +414,28 @@ export const advisoryApi = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+};
+
+export const spatialApi = {
+  getZoneCatalog: () =>
+    apiFetch<{
+      zones: AgroClimaticZoneCatalogItem[];
+      verified_polygon_coverage_loaded: boolean;
+      note?: string | null;
+    }>("/api/v1/spatial/agro-climatic-zones/catalog"),
+  getFarmAnalysis: (farmId: string, includeLiveRaster = false) =>
+    apiFetch<FarmSpatialAnalysis>(
+      `/api/v1/spatial/farms/${farmId}?include_live_raster=${includeLiveRaster ? "true" : "false"}`
+    ),
+  analyzeGeometry: (geometry: GeoJSONGeometry, includeLiveRaster = false) =>
+    apiFetch<FarmSpatialAnalysis>("/api/v1/spatial/analyze", {
+      method: "POST",
+      body: JSON.stringify({ geometry, include_live_raster: includeLiveRaster }),
+    }),
+  searchBoundaries: (query: string, adminLevel?: string) => {
+    const params = new URLSearchParams();
+    params.set("q", query);
+    if (adminLevel) params.set("admin_level", adminLevel);
+    return apiFetch<AdminBoundarySearchResponse>(`/api/v1/spatial/boundaries/search?${params.toString()}`);
+  },
 };

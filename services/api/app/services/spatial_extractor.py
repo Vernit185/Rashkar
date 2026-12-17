@@ -102,17 +102,22 @@ def derive_usda_texture_class(
 
 def calculate_polygon_area(polygon: Polygon) -> Dict[str, float]:
     """
-    Calculate geodesic area of polygon in square meters, hectares, and acres.
+    Calculate geodesic area of Point, Polygon, or MultiPolygon in square meters, hectares, and acres.
     Never calculates area directly from latitude/longitude degrees.
     """
-    poly_area, _ = geod.geometry_area_perimeter(polygon)
-    area_sq_m = abs(poly_area)
+    if polygon.is_empty or polygon.geom_type == "Point":
+        return {"square_meters": 0.0, "hectares": 0.0, "acres": 0.0}
+    if polygon.geom_type == "MultiPolygon":
+        area_sq_m = sum(abs(geod.geometry_area_perimeter(part)[0]) for part in polygon.geoms)
+    else:
+        poly_area, _ = geod.geometry_area_perimeter(polygon)
+        area_sq_m = abs(poly_area)
     hectares = area_sq_m / 10000.0
-    acres = hectares * 2.47105
+    acres = hectares * 2.471053814671653
     return {
         "square_meters": round(area_sq_m, 2),
-        "hectares": round(hectares, 3),
-        "acres": round(acres, 3)
+        "hectares": round(hectares, 4),
+        "acres": round(acres, 4)
     }
 
 
@@ -133,6 +138,8 @@ class SpatialSoilService:
         farm_id: str,
         polygon: Polygon,
         taluka: Optional[str] = None,
+        district: Optional[str] = None,
+        state: str = "Maharashtra",
         depth: str = "0-5cm",
         farm_area_hectares: Optional[float] = None
     ) -> UnifiedSoilProfile:
@@ -229,8 +236,8 @@ class SpatialSoilService:
             profile_id=profile_id,
             farm_id=farm_id,
             taluka=taluka,
-            district="Pune",
-            state="Maharashtra",
+            district=district or "Unspecified",
+            state=state,
             is_map_derived=True,
             disclaimer=(
                 "These results are estimates derived from geospatial soil datasets. "
@@ -260,7 +267,9 @@ class SpatialSoilService:
     def _model_to_profile(
         self,
         profile_model: FarmSoilProfileModel,
-        taluka: Optional[str] = None
+        taluka: Optional[str] = None,
+        district: Optional[str] = None,
+        state: str = "Maharashtra",
     ) -> UnifiedSoilProfile:
         """
         Reconstruct a UnifiedSoilProfile schema instance from SQLAlchemy models.
@@ -312,8 +321,8 @@ class SpatialSoilService:
             created_at=profile_model.created_at,
             version=profile_model.version,
             taluka=taluka,
-            district="Pune",
-            state="Maharashtra",
+            district=district or "Unspecified",
+            state=state,
             is_map_derived=profile_model.is_map_derived,
             disclaimer=profile_model.disclaimer,
             source_dataset="ISRIC SoilGrids 2.0",

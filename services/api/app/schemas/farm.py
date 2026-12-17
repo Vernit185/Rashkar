@@ -1,89 +1,126 @@
+"""Pydantic request and response schemas for farms with Point, Polygon, and MultiPolygon support."""
+
+from __future__ import annotations
+
 import uuid
-from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, Field, field_validator
-from shapely.geometry import Polygon
-from shapely.validation import explain_validity
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from cropnet.services.api.app.services.geospatial.geometry import (
+    GeometryValidationError,
+    validate_geojson_geometry,
+)
+
+
+class GeoJSONPointGeometry(BaseModel):
+    type: Literal["Point"] = "Point"
+    coordinates: List[float] = Field(..., description="[longitude, latitude] in WGS84 / EPSG:4326")
+
+    @model_validator(mode="after")
+    def validate_wgs84(self) -> "GeoJSONPointGeometry":
+        try:
+            validated = validate_geojson_geometry({"type": self.type, "coordinates": self.coordinates})
+        except GeometryValidationError as exc:
+            raise ValueError(exc.message) from exc
+        self.coordinates = validated.geojson["coordinates"]
+        return self
 
 
 class GeoJSONPolygonGeometry(BaseModel):
-    type: str = "Polygon"
-    coordinates: List[List[Tuple[float, float]]] = Field(
+    type: Literal["Polygon"] = "Polygon"
+    coordinates: List[List[List[float]]] = Field(
         ...,
-        description="Coordinates in [longitude, latitude] format following GeoJSON standard (EPSG:4326)"
+        description="Array of closed LinearRings in [longitude, latitude] (exterior ring + optional holes).",
     )
 
-    @field_validator("coordinates")
-    @classmethod
-    def validate_polygon_coordinates(cls, v):
-        if not v or len(v) == 0:
-            raise ValueError("Polygon must contain at least one ring of coordinates")
-        exterior_ring = v[0]
-        if len(exterior_ring) < 4:
-            raise ValueError("Polygon exterior ring must contain at least 4 coordinates (including closure point)")
-        if exterior_ring[0] != exterior_ring[-1]:
-            raise ValueError("Polygon exterior ring must be closed (first coordinate equals last coordinate)")
-        
-        # Validate coordinate ranges (-180 to 180 lon, -90 to 90 lat)
-        distinct_points = set()
-        for pt in exterior_ring[:-1]:
-            lon, lat = pt
-            if not (-180.0 <= lon <= 180.0):
-                raise ValueError(f"Longitude {lon} out of valid range [-180, 180]")
-            if not (-90.0 <= lat <= 90.0):
-                raise ValueError(f"Latitude {lat} out of valid range [-90, 90]")
-            distinct_points.add((round(lon, 7), round(lat, 7)))
+    @model_validator(mode="after")
+    def validate_wgs84(self) -> "GeoJSONPolygonGeometry":
+        try:
+            validated = validate_geojson_geometry({"type": self.type, "coordinates": self.coordinates})
+        except GeometryValidationError as exc:
+            raise ValueError(exc.message) from exc
+        self.coordinates = validated.geojson["coordinates"]
+        return self
 
-        # Polygon must contain at least 3 distinct boundary points
-        if len(distinct_points) < 3:
-            raise ValueError("Polygon must contain at least 3 distinct non-collinear boundary points")
-        
-        # Verify valid Shapely geometry, no self-intersection, non-empty
-        poly = Polygon(exterior_ring)
-        if poly.is_empty:
-            raise ValueError("Polygon cannot be empty")
-        if not poly.is_valid:
-            raise ValueError(f"Invalid polygon geometry (self-intersection or degenerate ring): {explain_validity(poly)}")
-        if poly.area == 0:
-            raise ValueError("Polygon has zero geometric area")
 
-        return v
+class GeoJSONMultiPolygonGeometry(BaseModel):
+    type: Literal["MultiPolygon"] = "MultiPolygon"
+    coordinates: List[List[List[List[float]]]] = Field(
+        ...,
+        description="Array of Polygon coordinate arrays in [longitude, latitude].",
+    )
+
+    @model_validator(mode="after")
+    def validate_wgs84(self) -> "GeoJSONMultiPolygonGeometry":
+        try:
+            validated = validate_geojson_geometry({"type": self.type, "coordinates": self.coordinates})
+        except GeometryValidationError as exc:
+            raise ValueError(exc.message) from exc
+        self.coordinates = validated.geojson["coordinates"]
+        return self
+
+
+GeoJSONGeometry = Annotated[
+    Union[GeoJSONPointGeometry, GeoJSONPolygonGeometry, GeoJSONMultiPolygonGeometry],
+    Field(discriminator="type"),
+]
 
 
 class FarmBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     village: Optional[str] = None
-    taluka: str = Field(..., description="One of: Maval, Mulshi, Baramati, Indapur or surrounding talukas")
-    district: str = "Pune"
+    taluka: Optional[str] = Field(
+        None,
+        description="Taluka name (resolved automatically if verified boundaries are loaded, or entered by farmer).",
+    )
+    district: Optional[str] = None
     state: str = "Maharashtra"
     irrigation_type: Optional[str] = Field("unknown", description="rainfed, irrigated, mixed, unknown")
     water_source: Optional[str] = Field("unknown", description="rainfall, canal, borewell, well, other, unknown")
 
 
 class FarmCreate(FarmBase):
-    geometry: GeoJSONPolygonGeometry
+    geometry: GeoJSONGeometry
+    declared_area_hectares: Optional[float] = Field(
+        None, gt=0, description="Farmer-declared farm area in hectares (preserved separately from polygon area)."
+    )
+    declared_area_acres: Optional[float] = Field(
+        None, gt=0, description="Farmer-declared farm area in acres (preserved separately from polygon area)."
+    )
 
 
 class FarmUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
     village: Optional[str] = None
     taluka: Optional[str] = None
     district: Optional[str] = None
     state: Optional[str] = None
     irrigation_type: Optional[str] = None
     water_source: Optional[str] = None
-    geometry: Optional[GeoJSONPolygonGeometry] = None
+    geometry: Optional[GeoJSONGeometry] = None
+    declared_area_hectares: Optional[float] = Field(None, gt=0)
+    declared_area_acres: Optional[float] = Field(None, gt=0)
 
 
 class FarmResponse(FarmBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     owner_id: uuid.UUID
-    geometry: GeoJSONPolygonGeometry
+    geometry_type: str = "Polygon"
+    geometry: GeoJSONGeometry
     calculated_area_hectares: float
     calculated_area_acres: float
+    declared_area_hectares: Optional[float] = None
+    declared_area_acres: Optional[float] = None
+    effective_area_hectares: Optional[float] = None
+    effective_area_acres: Optional[float] = None
+    area_provenance: str = "polygon_calculated"
     centroid_latitude: float
     centroid_longitude: float
     latitude: float
     longitude: float
+    spatial_context: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime

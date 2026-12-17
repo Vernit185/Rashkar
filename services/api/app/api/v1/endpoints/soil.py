@@ -12,6 +12,7 @@ from cropnet.services.api.app.schemas.soil import UnifiedSoilProfile, SoilLayerI
 from cropnet.services.api.app.schemas.farm import GeoJSONPolygonGeometry
 from cropnet.services.api.app.core.security import get_current_user, CurrentUser
 from cropnet.services.api.app.services.spatial_extractor import SpatialSoilService
+from cropnet.services.api.app.services.geospatial.geometry import geojson_to_sampling_polygon
 from cropnet.services.api.app.services.soil_providers.base import ProviderCapability
 from cropnet.services.api.app.services.soil_providers.soilgrids import SoilGridsProvider
 from cropnet.services.api.app.services.soil_providers.openlandmap import OpenLandMapProvider
@@ -264,14 +265,15 @@ async def generate_soil_profile_for_farm(
             detail="You do not have permission to access this farm"
         )
 
-    coords = farm["geometry"]["coordinates"][0]
-    poly = Polygon(coords)
+    poly = geojson_to_sampling_polygon(farm["geometry"])
     profile = spatial_service.generate_farm_soil_profile(
         farm_id=str(farm_id),
         polygon=poly,
         taluka=farm.get("taluka"),
+        district=farm.get("district"),
+        state=farm.get("state") or "Maharashtra",
         depth="0-5cm",
-        farm_area_hectares=farm.get("calculated_area_hectares")
+        farm_area_hectares=farm.get("calculated_area_hectares") or farm.get("declared_area_hectares")
     )
     spatial_service.save_profile(db, profile)
     return profile

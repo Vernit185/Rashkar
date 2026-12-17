@@ -48,6 +48,13 @@ class ApiConstants {
   static String farmSoil(String farmId) => '$apiV1Prefix/farms/$farmId/soil';
   static String farmSoilHistory(String farmId) => '$apiV1Prefix/farms/$farmId/soil/history';
 
+  // --- Spatial Intelligence Endpoints ---
+  static const String spatialZoneCatalog = '$apiV1Prefix/spatial/agro-climatic-zones/catalog';
+  static const String spatialBoundariesSearch = '$apiV1Prefix/spatial/boundaries/search';
+  static const String spatialAnalyze = '$apiV1Prefix/spatial/analyze';
+  static String spatialFarmAnalysis(String farmId, {bool includeLiveRaster = false}) =>
+      '$apiV1Prefix/spatial/farms/$farmId?include_live_raster=$includeLiveRaster';
+
   // --- Weather Endpoints (nested under farms) ---
   static String farmWeatherCurrent(String farmId) => '$apiV1Prefix/farms/$farmId/weather/current';
   static String farmWeatherForecast(String farmId) => '$apiV1Prefix/farms/$farmId/weather/forecast';

@@ -47,8 +47,8 @@ void main() async {
   runApp(const CropNetApp());
 }
 
-// MapTiler API key (configured from backend env)
-const String kMapTilerApiKey = "TZ8qXSGUgAKX9HPNbzpO";
+// Open-source OpenStreetMap tile source (no hardcoded third-party paid map credentials)
+const String kOpenStreetMapTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 /// Farm model for mobile client
 class FarmItem {
@@ -1611,7 +1611,7 @@ class _MyFarmsDashboardState extends State<MyFarmsDashboard> {
                     children: [
                       if (!isRunningInTest)
                         TileLayer(
-                          urlTemplate: 'https://api.maptiler.com/maps/satellite/{z}/{x}/{y}.jpg?key=$kMapTilerApiKey',
+                          urlTemplate: kOpenStreetMapTileUrl,
                           userAgentPackageName: 'com.cropnet.cropnet_mobile',
                           maxZoom: 19,
                           errorTileCallback: (tile, error, stackTrace) {},
@@ -1983,7 +1983,7 @@ class _AddEditFarmScreenState extends State<AddEditFarmScreen> {
   double _calculatedAreaHectares = 0.0;
   double _calculatedAreaAcres = 0.0;
 
-  // Pilot Taluka Centers for quick GPS simulation
+  // Regional viewport centers (manual fallback navigation when GPS is declined/unavailable; never simulates GPS)
   final Map<String, LatLng> _talukaCoordinates = {
     "Baramati": const LatLng(18.18, 74.53),
     "Maval": const LatLng(18.76, 73.68),
@@ -2100,11 +2100,9 @@ class _AddEditFarmScreenState extends State<AddEditFarmScreen> {
         SnackBar(content: Text('Centred on live GPS location: ${res.latitude.toStringAsFixed(4)}, ${res.longitude.toStringAsFixed(4)}$acc')),
       );
     } else {
-      final target = _talukaCoordinates[_selectedTaluka] ?? const LatLng(18.18, 74.53);
-      _mapController.move(target, 16.0);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('GPS unavailable (${res.error}). Centred on $_selectedTaluka pilot location.'),
+          content: Text(res.error ?? 'Device GPS unavailable. Tap on the map manually to place your farm pin or boundary.'),
         ),
       );
     }
@@ -2259,7 +2257,7 @@ class _AddEditFarmScreenState extends State<AddEditFarmScreen> {
           ),
           children: [
             TileLayer(
-              urlTemplate: 'https://api.maptiler.com/maps/satellite/{z}/{x}/{y}.jpg?key=$kMapTilerApiKey',
+              urlTemplate: kOpenStreetMapTileUrl,
               userAgentPackageName: 'com.cropnet.cropnet_mobile',
               maxZoom: 19,
             ),
@@ -2834,7 +2832,7 @@ class FarmDetailScreen extends StatelessWidget {
               ),
               children: [
                 TileLayer(
-                  urlTemplate: 'https://api.maptiler.com/maps/satellite/{z}/{x}/{y}.jpg?key=$kMapTilerApiKey',
+                  urlTemplate: kOpenStreetMapTileUrl,
                   userAgentPackageName: 'com.cropnet.cropnet_mobile',
                 ),
                 PolygonLayer(

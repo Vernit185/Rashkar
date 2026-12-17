@@ -5,6 +5,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import declarative_base, relationship
+from cropnet.services.api.app.services.geospatial.postgis_types import GeometryColumn
 
 Base = declarative_base()
 
@@ -16,16 +17,21 @@ class FarmModel(Base):
     owner_id = Column(String(36), nullable=False, index=True)
     name = Column(String(100), nullable=False)
     village = Column(String(100), nullable=True)
-    taluka = Column(String(100), nullable=False, index=True)
-    district = Column(String(100), nullable=False, default="Pune")
+    taluka = Column(String(100), nullable=True, index=True)
+    district = Column(String(100), nullable=True, default=None)
     state = Column(String(100), nullable=False, default="Maharashtra")
     irrigation_type = Column(String(50), default="unknown")
     water_source = Column(String(50), default="unknown")
-    
-    # Stored as GeoJSON in SQLite / Geometry(Polygon, 4326) in PostGIS
+
+    # GeoJSON projection for API compatibility + authoritative PostGIS geometry(GEOMETRY, 4326)
+    geometry_type = Column(String(32), nullable=False, default="Polygon")
     geometry_geojson = Column(JSON, nullable=False)
-    calculated_area_hectares = Column(Float, nullable=False)
-    calculated_area_acres = Column(Float, nullable=False)
+    geom = Column(GeometryColumn("GEOMETRY", 4326), nullable=True)
+    calculated_area_hectares = Column(Float, nullable=False, default=0.0)
+    calculated_area_acres = Column(Float, nullable=False, default=0.0)
+    declared_area_hectares = Column(Float, nullable=True)
+    declared_area_acres = Column(Float, nullable=True)
+    area_provenance = Column(String(64), nullable=False, default="polygon_calculated")
     centroid_latitude = Column(Float, nullable=True)
     centroid_longitude = Column(Float, nullable=True)
     

@@ -28,9 +28,10 @@ import {
 } from "@/components/ui/select";
 import { farmsApi } from "@/lib/api/client";
 import { useFarm } from "@/lib/farm-context";
-import type { GeoJSONPolygon } from "@/lib/api/types";
+import type { GeoJSONGeometry } from "@/lib/api/types";
 import { FarmMap } from "@/components/dynamic-farm-map";
 import {
+  latLngToGeoJSONPoint,
   latLngsToGeoJSONPolygon,
   validateFarmPolygon,
   calculateGeodesicAreaHectares,
@@ -42,12 +43,15 @@ export function FarmSetupForm() {
 
   const [step, setStep] = useState(1);
   const [name, setName] = useState("");
-  const [taluka, setTaluka] = useState("Baramati");
+  const [district, setDistrict] = useState("");
+  const [taluka, setTaluka] = useState("");
   const [village, setVillage] = useState("");
   const [irrigationType, setIrrigationType] = useState("irrigated");
   const [waterSource, setWaterSource] = useState("canal");
+  const [captureMode, setCaptureMode] = useState<"polygon" | "point">("polygon");
+  const [declaredAreaAcres, setDeclaredAreaAcres] = useState("");
 
-  // Real interactive polygon boundary vertices: [latitude, longitude][]
+  // Real interactive polygon corners or point coordinate: [latitude, longitude][]
   const [boundaryPoints, setBoundaryPoints] = useState<[number, number][]>([]);
   const [areaPreview, setAreaPreview] = useState<{ hectares: number; acres: number }>({
     hectares: 0,
@@ -63,7 +67,7 @@ export function FarmSetupForm() {
   ) => {
     setBoundaryPoints(pts);
     setAreaPreview(preview);
-    if (error && pts.length >= 3) {
+    if (error && ((captureMode === "point" && pts.length === 1) || (captureMode === "polygon" && pts.length >= 3))) {
       setError(null);
     }
   };
@@ -78,10 +82,17 @@ export function FarmSetupForm() {
   };
 
   const handleProceedToStep3 = () => {
-    const validation = validateFarmPolygon(boundaryPoints);
-    if (!validation.isValid) {
-      setError(validation.error || "Please mark at least 3 corners on the map to form a closed boundary.");
-      return;
+    if (captureMode === "point") {
+      if (boundaryPoints.length < 1) {
+        setError("Place a farm pin on the map, capture GPS, or enter latitude/longitude manually.");
+        return;
+      }
+    } else {
+      const validation = validateFarmPolygon(boundaryPoints);
+      if (!validation.isValid) {
+        setError(validation.error || "Please mark at least 3 corners on the map to form a closed boundary.");
+        return;
+      }
     }
     setError(null);
     setStep(3);
@@ -94,9 +105,27 @@ export function FarmSetupForm() {
       return;
     }
 
-    const validation = validateFarmPolygon(boundaryPoints);
-    if (!validation.isValid) {
-      setError(validation.error || "Please draw a valid farm boundary polygon.");
+    let geometry: GeoJSONGeometry;
+    if (captureMode === "point") {
+      if (boundaryPoints.length < 1) {
+        setError("Please place a Point pin or enter valid WGS84 coordinates.");
+        setStep(2);
+        return;
+      }
+      geometry = latLngToGeoJSONPoint(boundaryPoints[0][0], boundaryPoints[0][1]);
+    } else {
+      const validation = validateFarmPolygon(boundaryPoints);
+      if (!validation.isValid) {
+        setError(validation.error || "Please draw a valid farm boundary polygon.");
+        setStep(2);
+        return;
+      }
+      geometry = latLngsToGeoJSONPolygon(boundaryPoints);
+    }
+
+    const parsedDeclaredAcres = declaredAreaAcres.trim() ? Number(declaredAreaAcres) : undefined;
+    if (parsedDeclaredAcres !== undefined && (!Number.isFinite(parsedDeclaredAcres) || parsedDeclaredAcres <= 0)) {
+      setError("Declared farm area must be a positive number in acres.");
       setStep(2);
       return;
     }
@@ -105,18 +134,16 @@ export function FarmSetupForm() {
       setIsSubmitting(true);
       setError(null);
 
-      // Convert [lat, lng] points to EPSG:4326 GeoJSON Polygon [lng, lat] closed ring
-      const geometry = latLngsToGeoJSONPolygon(boundaryPoints);
-
       const newFarm = await farmsApi.create({
         name: name.trim(),
-        taluka,
+        taluka: taluka.trim() || undefined,
         village: village.trim() || undefined,
-        district: "Pune",
+        district: district.trim() || undefined,
         state: "Maharashtra",
         irrigation_type: irrigationType,
         water_source: waterSource,
         geometry,
+        declared_area_acres: parsedDeclaredAcres,
       });
 
       await refreshFarms();
@@ -178,22 +205,27 @@ export function FarmSetupForm() {
                 />
               </label>
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <label className="block">
                   <span className="mb-2 block text-sm font-extrabold text-ink">
-                    Taluka (Pune District) <span className="text-red-500">*</span>
+                    District (Maharashtra)
                   </span>
-                  <Select value={taluka} onValueChange={setTaluka}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Baramati">Baramati (Rain-shadow / Vertisols)</SelectItem>
-                      <SelectItem value="Indapur">Indapur (Lower Nira canal basin)</SelectItem>
-                      <SelectItem value="Maval">Maval (Western Ghats / Heavy rain)</SelectItem>
-                      <SelectItem value="Mulshi">Mulshi (Heavy rainfall hilly zone)</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <Input
+                    value={district}
+                    onChange={(e) => setDistrict(e.target.value)}
+                    placeholder="e.g. Nashik, Pune, Nagpur"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-2 block text-sm font-extrabold text-ink">
+                    Taluka / Tehsil
+                  </span>
+                  <Input
+                    value={taluka}
+                    onChange={(e) => setTaluka(e.target.value)}
+                    placeholder="e.g. Niphad, Baramati, Hingna"
+                  />
                 </label>
 
                 <label className="block">
@@ -203,7 +235,7 @@ export function FarmSetupForm() {
                   <Input
                     value={village}
                     onChange={(e) => setVillage(e.target.value)}
-                    placeholder="e.g. Malegaon, Shirasne, Paud"
+                    placeholder="e.g. Pimpalgaon, Malegaon"
                   />
                 </label>
               </div>
@@ -252,13 +284,17 @@ export function FarmSetupForm() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="text-sm font-extrabold text-ink">Draw Farm Boundary on Map</p>
+                  <p className="text-sm font-extrabold text-ink">Capture Farm Location (Polygon or Point)</p>
                   <p className="text-xs text-muted">
-                    Tap or click along field bunds, fences, or borders. Drag numbered markers to adjust corners.
+                    Draw field boundary corners or switch to Point Pin mode for GPS-only registration.
                   </p>
                 </div>
                 <div>
-                  {boundaryPoints.length < 3 ? (
+                  {captureMode === "point" ? (
+                    <Badge className={boundaryPoints.length === 1 ? "bg-leaf text-white border-0 text-xs" : ""} variant={boundaryPoints.length === 1 ? "default" : "outline"}>
+                      {boundaryPoints.length === 1 ? "Point pin placed" : "Place 1 point pin"}
+                    </Badge>
+                  ) : boundaryPoints.length < 3 ? (
                     <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800 text-xs">
                       {3 - boundaryPoints.length} more corner{3 - boundaryPoints.length > 1 ? "s" : ""} required
                     </Badge>
@@ -270,13 +306,37 @@ export function FarmSetupForm() {
                 </div>
               </div>
 
-              {/* Dynamic Leaflet Map with MapTiler Satellite / Street Tiles */}
+              {/* Interactive Open-Source Leaflet Map */}
               <FarmMap
                 initialPoints={boundaryPoints}
-                defaultTaluka={taluka}
+                defaultTaluka={taluka || undefined}
+                captureMode={captureMode}
+                onModeChange={setCaptureMode}
                 onChange={handleBoundaryChange}
                 height="h-[400px] sm:h-[460px]"
               />
+
+              <div className="rounded-xl border border-line bg-white p-3.5 text-xs">
+                <label className="block">
+                  <span className="font-bold text-ink">
+                    {captureMode === "point"
+                      ? "Farmer-Declared Area (Acres, Recommended for Point Farms)"
+                      : "Farmer-Declared Area Override Note (Acres, Optional)"}
+                  </span>
+                  <span className="block text-[11px] text-muted mt-0.5 mb-2">
+                    Kept separately from geometry-calculated geodesic area; never alters your drawn polygon.
+                  </span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={declaredAreaAcres}
+                    onChange={(e) => setDeclaredAreaAcres(e.target.value)}
+                    placeholder="e.g. 2.50"
+                    className="max-w-xs h-8 text-xs"
+                  />
+                </label>
+              </div>
 
               <div className="rounded-xl border border-line bg-canvas p-3.5 text-xs text-muted flex items-start gap-2.5">
                 <MapPin size={16} className="text-leaf shrink-0 mt-0.5" />
@@ -313,7 +373,9 @@ export function FarmSetupForm() {
                 <div className="mt-5 grid grid-cols-2 gap-3 text-xs pt-4 border-t border-line sm:grid-cols-4">
                   <div>
                     <span className="text-muted block text-[10px]">Taluka / District</span>
-                    <span className="font-bold text-ink">{taluka}, Pune</span>
+                    <span className="font-bold text-ink">
+                      {[taluka, district].filter(Boolean).join(", ") || "Pending spatial resolution"}
+                    </span>
                   </div>
                   <div>
                     <span className="text-muted block text-[10px]">Village</span>
@@ -331,28 +393,37 @@ export function FarmSetupForm() {
 
                 <div className="mt-4 grid grid-cols-2 gap-3 text-xs pt-3 border-t border-line bg-white/80 p-3 rounded-xl border border-line">
                   <div>
-                    <span className="text-muted block text-[10px]">Boundary Corners</span>
-                    <span className="font-bold text-ink">{boundaryPoints.length} corners mapped</span>
+                    <span className="text-muted block text-[10px]">Geometry Mode</span>
+                    <span className="font-bold text-ink">
+                      {captureMode === "point"
+                        ? "Point Pin (EPSG:4326)"
+                        : `Polygon (${boundaryPoints.length} corners)`}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-muted block text-[10px]">Live Estimated Area</span>
+                    <span className="text-muted block text-[10px]">Area Provenance Preview</span>
                     <span className="font-bold text-leaf">
-                      {areaPreview.hectares.toFixed(2)} ha ({areaPreview.acres.toFixed(2)} acres)
+                      {captureMode === "polygon"
+                        ? `${areaPreview.hectares.toFixed(2)} ha (${areaPreview.acres.toFixed(2)} ac) calculated`
+                        : declaredAreaAcres
+                        ? `${Number(declaredAreaAcres).toFixed(2)} acres farmer-declared`
+                        : "Area unspecified"}
                     </span>
                   </div>
                 </div>
 
                 <p className="mt-2 text-[10px] text-muted italic">
-                  * Authoritative acreage, representative centroid, and ISRIC soil raster overlays are calculated upon registration.
+                  * Authoritative WGS84 geodesic area, PostGIS boundary lookup, and agro-climatic zone intersections are evaluated upon registration.
                 </p>
               </div>
 
               {/* Boundary Map Confirmation Preview */}
               <div className="space-y-2">
-                <p className="text-xs font-bold text-ink">Mapped Boundary Preview</p>
+                <p className="text-xs font-bold text-ink">Mapped Geometry Preview</p>
                 <FarmMap
                   initialPoints={boundaryPoints}
-                  defaultTaluka={taluka}
+                  defaultTaluka={taluka || undefined}
+                  captureMode={captureMode}
                   readOnly={true}
                   height="h-[260px]"
                 />

@@ -7,6 +7,12 @@ from .soil_and_farm import (
     SoilParameterModel,
     FarmDecisionModel,
 )
+from .geospatial import (
+    SpatialDatasetRegistryModel,
+    AdministrativeBoundaryModel,
+    AgroClimaticZoneModel,
+    SoilMappingUnitModel,
+)
 from .soil_reports import SoilTestReportModel, SoilMeasurementModel
 from .water import WaterSourceModel, WaterTestReportModel, WaterMeasurementModel
 from .satellite import SatelliteVegetationObservationModel

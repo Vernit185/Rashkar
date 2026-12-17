@@ -21,7 +21,8 @@ import { useFarm } from "@/lib/farm-context";
 import type { Farm } from "@/lib/api/types";
 import { FarmMap } from "@/components/dynamic-farm-map";
 import {
-  geoJSONPolygonToLatLngs,
+  geoJSONGeometryToLatLngs,
+  latLngToGeoJSONPoint,
   latLngsToGeoJSONPolygon,
   validateFarmPolygon,
   calculateGeodesicAreaHectares,
@@ -42,11 +43,14 @@ export default function EditFarmPage() {
   const [farm, setFarm] = useState<Farm | null>(null);
   const [name, setName] = useState("");
   const [village, setVillage] = useState("");
-  const [taluka, setTaluka] = useState("Baramati");
+  const [taluka, setTaluka] = useState("");
+  const [district, setDistrict] = useState("");
   const [irrigationType, setIrrigationType] = useState("irrigated");
   const [waterSource, setWaterSource] = useState("canal");
+  const [captureMode, setCaptureMode] = useState<"polygon" | "point">("polygon");
+  const [declaredAreaAcres, setDeclaredAreaAcres] = useState("");
 
-  // Farm boundary polygon points: [latitude, longitude][]
+  // Farm boundary polygon points or single point: [latitude, longitude][]
   const [boundaryPoints, setBoundaryPoints] = useState<[number, number][]>([]);
   const [areaPreview, setAreaPreview] = useState(formatAreaPreview(0));
 
@@ -69,15 +73,18 @@ export default function EditFarmPage() {
         setFarm(data);
         setName(data.name);
         setVillage(data.village || "");
-        setTaluka(data.taluka || "Baramati");
+        setTaluka(data.taluka || "");
+        setDistrict(data.district || "");
         setIrrigationType(data.irrigation_type || "irrigated");
         setWaterSource(data.water_source || "canal");
+        setCaptureMode(data.geometry_type === "Point" || data.geometry?.type === "Point" ? "point" : "polygon");
+        setDeclaredAreaAcres(data.declared_area_acres ? String(data.declared_area_acres) : "");
 
-        // Populate boundary polygon from backend GeoJSON
+        // Populate geometry from backend GeoJSON (Point, Polygon, or MultiPolygon)
         if (data.geometry) {
-          const latLngs = geoJSONPolygonToLatLngs(data.geometry);
+          const latLngs = geoJSONGeometryToLatLngs(data.geometry);
           setBoundaryPoints(latLngs);
-          const ha = calculateGeodesicAreaHectares(latLngs);
+          const ha = data.geometry.type === "Point" ? 0 : calculateGeodesicAreaHectares(latLngs);
           setAreaPreview(formatAreaPreview(ha));
         }
       } catch (err: any) {
@@ -99,13 +106,23 @@ export default function EditFarmPage() {
       return;
     }
 
-    // Validate boundary points if provided or modified
-    if (boundaryPoints.length > 0) {
+    if (captureMode === "point") {
+      if (boundaryPoints.length < 1) {
+        setError("Place a farm pin or enter WGS84 coordinates before saving.");
+        return;
+      }
+    } else if (boundaryPoints.length > 0) {
       const validation = validateFarmPolygon(boundaryPoints);
       if (!validation.isValid) {
         setError(validation.error || "Please draw a valid boundary polygon with at least 3 points.");
         return;
       }
+    }
+
+    const parsedDeclaredAcres = declaredAreaAcres.trim() ? Number(declaredAreaAcres) : undefined;
+    if (parsedDeclaredAcres !== undefined && (!Number.isFinite(parsedDeclaredAcres) || parsedDeclaredAcres <= 0)) {
+      setError("Declared farm area must be a positive number in acres.");
+      return;
     }
 
     try {
@@ -116,12 +133,16 @@ export default function EditFarmPage() {
       const updatePayload: any = {
         name: name.trim(),
         village: village.trim() || null,
-        taluka,
+        taluka: taluka.trim() || null,
+        district: district.trim() || null,
         irrigation_type: irrigationType,
         water_source: waterSource,
+        ...(parsedDeclaredAcres !== undefined ? { declared_area_acres: parsedDeclaredAcres } : {}),
       };
 
-      if (boundaryPoints.length >= 3) {
+      if (captureMode === "point" && boundaryPoints.length >= 1) {
+        updatePayload.geometry = latLngToGeoJSONPoint(boundaryPoints[0][0], boundaryPoints[0][1]);
+      } else if (captureMode === "polygon" && boundaryPoints.length >= 3) {
         updatePayload.geometry = latLngsToGeoJSONPolygon(boundaryPoints);
       }
 
@@ -219,20 +240,23 @@ export default function EditFarmPage() {
               />
             </label>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <label className="block">
+                <span className="mb-2 block text-sm font-extrabold text-ink">District</span>
+                <Input
+                  value={district}
+                  onChange={(e) => setDistrict(e.target.value)}
+                  placeholder="District name"
+                />
+              </label>
+
               <label className="block">
                 <span className="mb-2 block text-sm font-extrabold text-ink">Taluka</span>
-                <Select value={taluka} onValueChange={setTaluka}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Baramati">Baramati</SelectItem>
-                    <SelectItem value="Indapur">Indapur</SelectItem>
-                    <SelectItem value="Maval">Maval</SelectItem>
-                    <SelectItem value="Mulshi">Mulshi</SelectItem>
-                  </SelectContent>
-                </Select>
+                <Input
+                  value={taluka}
+                  onChange={(e) => setTaluka(e.target.value)}
+                  placeholder="Taluka / Tehsil name"
+                />
               </label>
 
               <label className="block">
@@ -300,13 +324,33 @@ export default function EditFarmPage() {
 
               <FarmMap
                 initialPoints={boundaryPoints}
-                defaultTaluka={taluka}
+                defaultTaluka={taluka || undefined}
+                captureMode={captureMode}
+                onModeChange={setCaptureMode}
                 onChange={(pts, preview) => {
                   setBoundaryPoints(pts);
                   setAreaPreview(formatAreaPreview(preview.hectares));
                 }}
                 height="h-[380px] sm:h-[440px]"
               />
+
+              <div className="rounded-xl border border-line bg-white p-3 text-xs">
+                <label className="block">
+                  <span className="font-bold text-ink">Farmer-Declared Area (Acres, Optional)</span>
+                  <span className="block text-[11px] text-muted mt-0.5 mb-2">
+                    Stored separately from polygon-calculated geodesic area; never modifies geometry.
+                  </span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={declaredAreaAcres}
+                    onChange={(e) => setDeclaredAreaAcres(e.target.value)}
+                    placeholder="e.g. 2.50"
+                    className="max-w-xs h-8 text-xs"
+                  />
+                </label>
+              </div>
 
               {farm.calculated_area_acres ? (
                 <div className="rounded-xl border border-line bg-canvas p-3 text-xs text-muted flex items-center justify-between">

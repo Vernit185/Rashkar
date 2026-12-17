@@ -5,9 +5,112 @@
 
 // ── Common & Geospatial ───────────────────────────────────────────────────────
 
+export interface GeoJSONPoint {
+  type: "Point";
+  coordinates: [number, number];
+}
+
 export interface GeoJSONPolygon {
   type: "Polygon";
   coordinates: [number, number][][];
+}
+
+export interface GeoJSONMultiPolygon {
+  type: "MultiPolygon";
+  coordinates: [number, number][][][];
+}
+
+export type GeoJSONGeometry = GeoJSONPoint | GeoJSONPolygon | GeoJSONMultiPolygon;
+
+export interface AgroClimaticZoneCatalogItem {
+  code: string;
+  name: string;
+  label: string;
+  loaded_in_db: boolean;
+}
+
+export interface AgroClimaticZoneIntersection {
+  zone_code: string;
+  zone_name: string;
+  zone_label: string;
+  area_hectares: number;
+  area_acres: number;
+  percentage_of_farm_mapped_area?: number | null;
+  containment_status: string;
+  source_provenance: string;
+  dataset_version: string;
+  licence: string;
+}
+
+export interface AgroClimaticZoneAnalysis {
+  coverage_status: string;
+  is_authoritative_postgis: boolean;
+  spatial_query_engine: string;
+  is_multi_zone: boolean;
+  boundary_ambiguous: boolean;
+  total_farm_area_hectares: number;
+  mapped_area_hectares: number;
+  unmapped_area_hectares: number;
+  mapped_coverage_percent: number;
+  intersections: AgroClimaticZoneIntersection[];
+  overall_summary: string;
+}
+
+export interface AdministrativeLookupResult {
+  coverage_status: string;
+  is_authoritative_postgis: boolean;
+  spatial_query_engine: string;
+  resolved_hierarchy: Record<string, string | null>;
+  level_statuses: Record<string, string>;
+  boundary_ambiguous: boolean;
+  candidates: Array<{
+    admin_level: string;
+    state?: string | null;
+    district?: string | null;
+    taluka?: string | null;
+    village?: string | null;
+    lgd_code?: string | null;
+    source_provenance: string;
+    dataset_version: string;
+    licence: string;
+  }>;
+  note?: string | null;
+}
+
+export interface FarmSpatialAnalysis {
+  farm_id?: string | null;
+  geometry_type: "Point" | "Polygon" | "MultiPolygon";
+  srid: number;
+  calculated_area_hectares: number;
+  calculated_area_acres: number;
+  declared_area_hectares?: number | null;
+  declared_area_acres?: number | null;
+  area_provenance: string;
+  centroid: { longitude: number; latitude: number };
+  representative_point: { longitude: number; latitude: number };
+  within_maharashtra_bounds: boolean;
+  administrative_lookup: AdministrativeLookupResult;
+  agro_climatic_zones: AgroClimaticZoneAnalysis;
+  soil_coverage: Record<string, any>;
+  provenance: Record<string, any>;
+}
+
+export interface AdminBoundarySearchResponse {
+  has_verified_coverage: boolean;
+  results: Array<{
+    id: string;
+    admin_level: string;
+    state?: string | null;
+    district?: string | null;
+    taluka?: string | null;
+    village?: string | null;
+    lgd_code?: string | null;
+    centroid: { longitude: number; latitude: number };
+    source_provenance: string;
+    dataset_version: string;
+    licence: string;
+  }>;
+  message?: string | null;
 }
 
 // ── Farms ────────────────────────────────────────────────────────────────────
@@ -15,19 +118,26 @@ export interface GeoJSONPolygon {
 export interface Farm {
   id: string;
   name: string;
-  taluka: string;
-  district?: string;
+  taluka?: string | null;
+  district?: string | null;
   state?: string;
   village?: string | null;
-  geometry?: GeoJSONPolygon;
+  geometry_type?: "Point" | "Polygon" | "MultiPolygon";
+  geometry?: GeoJSONGeometry;
   irrigation_type?: string;
   water_source?: string;
   calculated_area_hectares?: number;
   calculated_area_acres?: number;
+  declared_area_hectares?: number | null;
+  declared_area_acres?: number | null;
+  effective_area_hectares?: number | null;
+  effective_area_acres?: number | null;
+  area_provenance?: string;
   centroid_latitude?: number;
   centroid_longitude?: number;
   latitude?: number;
   longitude?: number;
+  spatial_context?: FarmSpatialAnalysis | null;
   owner_id?: string;
   created_at?: string;
   updated_at?: string;
@@ -35,11 +145,13 @@ export interface Farm {
 
 export interface FarmCreate {
   name: string;
-  taluka: string;
+  taluka?: string | null;
   village?: string | null;
-  district?: string;
+  district?: string | null;
   state?: string;
-  geometry: GeoJSONPolygon;
+  geometry: GeoJSONGeometry;
+  declared_area_hectares?: number | null;
+  declared_area_acres?: number | null;
   irrigation_type?: string;
   water_source?: string;
 }
@@ -47,12 +159,14 @@ export interface FarmCreate {
 export interface FarmUpdate {
   name?: string;
   village?: string | null;
-  taluka?: string;
-  district?: string;
+  taluka?: string | null;
+  district?: string | null;
   state?: string;
   irrigation_type?: string;
   water_source?: string;
-  geometry?: GeoJSONPolygon;
+  geometry?: GeoJSONGeometry;
+  declared_area_hectares?: number | null;
+  declared_area_acres?: number | null;
 }
 
 // ── Weather & Climate ────────────────────────────────────────────────────────

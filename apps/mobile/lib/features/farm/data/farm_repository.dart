@@ -53,4 +53,15 @@ class FarmRepository {
       ApiConstants.farmById(farmId),
     );
   }
+
+  /// Fetch authoritative PostGIS spatial analysis (admin hierarchy, 9-zone intersections, soil coverage).
+  Future<FarmSpatialAnalysis> getSpatialAnalysis(
+    String farmId, {
+    bool includeLiveRaster = false,
+  }) async {
+    return _client.get<FarmSpatialAnalysis>(
+      ApiConstants.spatialFarmAnalysis(farmId, includeLiveRaster: includeLiveRaster),
+      fromJson: (json) => FarmSpatialAnalysis.fromJson(json as Map<String, dynamic>),
+    );
+  }
 }

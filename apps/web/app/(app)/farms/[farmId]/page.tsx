@@ -21,11 +21,11 @@ import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { farmsApi } from "@/lib/api/client";
+import { farmsApi, spatialApi } from "@/lib/api/client";
 import { useFarm } from "@/lib/farm-context";
-import type { Farm } from "@/lib/api/types";
+import type { Farm, FarmSpatialAnalysis } from "@/lib/api/types";
 import { FarmMap } from "@/components/dynamic-farm-map";
-import { geoJSONPolygonToLatLngs } from "@/lib/geo-utils";
+import { geoJSONGeometryToLatLngs } from "@/lib/geo-utils";
 
 export default function FarmDetailPage() {
   const params = useParams();
@@ -39,6 +39,7 @@ export default function FarmDetailPage() {
       : paramFarmId;
 
   const [farm, setFarm] = useState<Farm | null>(null);
+  const [spatial, setSpatial] = useState<FarmSpatialAnalysis | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,7 +55,19 @@ export default function FarmDetailPage() {
         setLoading(true);
         setError(null);
         const data = await farmsApi.get(actualFarmId!);
-        if (isMounted) setFarm(data);
+        if (isMounted) {
+          setFarm(data);
+          if (data.spatial_context) {
+            setSpatial(data.spatial_context);
+          } else {
+            try {
+              const s = await spatialApi.getFarmAnalysis(actualFarmId!);
+              if (isMounted) setSpatial(s);
+            } catch {
+              // preserve graceful missing spatial overlay
+            }
+          }
+        }
       } catch (err: any) {
         if (isMounted) setError(err?.message || "Failed to load farm details");
       } finally {
@@ -134,7 +147,7 @@ export default function FarmDetailPage() {
     <div className="space-y-7">
       <PageHeader
         title={farm.name}
-        description={`Registered parcel in ${farm.taluka}, ${farm.district || "Pune"} district.`}
+        description={`Registered ${farm.geometry_type || farm.geometry?.type || "Parcel"} in ${[farm.taluka, farm.district].filter(Boolean).join(", ") || "Maharashtra"}.`}
         backHref="/farms"
         actions={
           <div className="flex gap-2">
@@ -152,22 +165,27 @@ export default function FarmDetailPage() {
         <CardContent className="p-6 sm:p-8">
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-2xl bg-canvas p-4 border border-line/60">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-muted">Calculated Area</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                Farm Area ({farm.area_provenance?.replace(/_/g, " ") || "calculated"})
+              </span>
               <p className="mt-1 text-2xl font-extrabold text-ink">
-                {farm.calculated_area_acres
+                {farm.effective_area_acres
+                  ? `${farm.effective_area_acres.toFixed(2)} acres`
+                  : farm.calculated_area_acres
                   ? `${farm.calculated_area_acres.toFixed(2)} acres`
-                  : `${farm.calculated_area_hectares?.toFixed(2) || "—"} ha`}
+                  : "Unspecified"}
               </p>
               <span className="text-[11px] text-muted block mt-0.5">
-                ({farm.calculated_area_hectares?.toFixed(2) || "—"} hectares)
+                {farm.calculated_area_hectares ? `${farm.calculated_area_hectares.toFixed(2)} ha calculated` : "Point farm (no polygon area)"}
+                {farm.declared_area_acres ? ` • ${farm.declared_area_acres.toFixed(2)} ac declared` : ""}
               </span>
             </div>
 
             <div className="rounded-2xl bg-canvas p-4 border border-line/60">
               <span className="text-[11px] font-bold uppercase tracking-wider text-muted">Taluka & Region</span>
-              <p className="mt-1 text-2xl font-extrabold text-ink">{farm.taluka}</p>
+              <p className="mt-1 text-2xl font-extrabold text-ink">{farm.taluka || "Pending lookup"}</p>
               <span className="text-[11px] text-muted block mt-0.5">
-                {farm.district || "Pune"}, Maharashtra
+                {farm.district || "District unspecified"}, {farm.state || "Maharashtra"}
               </span>
             </div>
 
@@ -192,22 +210,65 @@ export default function FarmDetailPage() {
             </div>
           </div>
 
-          {farm.geometry && farm.geometry.coordinates?.[0] && (
+          {farm.geometry && (
             <div className="mt-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-bold text-forest text-xs">
-                  <MapPin size={16} /> Mapped Parcel Boundary on Satellite Imagery
+                  <MapPin size={16} /> Mapped Parcel Geometry ({farm.geometry.type})
                 </div>
                 <span className="text-[11px] text-muted">
-                  {farm.geometry.coordinates[0].length} boundary vertices recorded (GeoJSON EPSG:4326)
+                  GeoJSON EPSG:4326 [longitude, latitude]
                 </span>
               </div>
               <FarmMap
-                initialPoints={geoJSONPolygonToLatLngs(farm.geometry)}
-                defaultTaluka={farm.taluka}
+                initialPoints={geoJSONGeometryToLatLngs(farm.geometry)}
+                defaultTaluka={farm.taluka || undefined}
+                captureMode={farm.geometry.type === "Point" ? "point" : "polygon"}
                 readOnly={true}
                 height="h-[300px] sm:h-[360px]"
               />
+            </div>
+          )}
+
+          {spatial && (
+            <div className="mt-6 grid gap-4 sm:grid-cols-2 rounded-2xl border border-line bg-canvas p-4 text-xs">
+              <div className="space-y-1.5">
+                <p className="font-extrabold text-ink">Maharashtra Agro-Climatic Zone Coverage</p>
+                <p className="text-muted">{spatial.agro_climatic_zones.overall_summary}</p>
+                {spatial.agro_climatic_zones.intersections.length > 0 ? (
+                  <div className="space-y-1 pt-1">
+                    {spatial.agro_climatic_zones.intersections.map((z) => (
+                      <div key={z.zone_code} className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 border border-line">
+                        <span className="font-semibold text-ink">{z.zone_label}</span>
+                        <span className="font-mono text-leaf">
+                          {z.percentage_of_farm_mapped_area != null ? `${z.percentage_of_farm_mapped_area}%` : z.containment_status}
+                          {z.area_hectares > 0 ? ` (${z.area_hectares.toFixed(2)} ha)` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <Badge variant="outline" className="text-[10px] border-amber-300 bg-amber-50 text-amber-800">
+                    {spatial.agro_climatic_zones.coverage_status.replace(/_/g, " ")}
+                  </Badge>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="font-extrabold text-ink">Administrative Boundary & Soil Layer Provenance</p>
+                <p className="text-muted">
+                  Admin status: <strong>{spatial.administrative_lookup.coverage_status.replace(/_/g, " ")}</strong>
+                  {spatial.administrative_lookup.note ? ` — ${spatial.administrative_lookup.note}` : ""}
+                </p>
+                <p className="text-muted">
+                  Spatial engine: <code className="font-mono">{spatial.administrative_lookup.spatial_query_engine}</code>
+                </p>
+                {spatial.soil_coverage?.mapped_raster_soil?.resolution_adequacy_note && (
+                  <p className="text-[11px] text-muted italic">
+                    {spatial.soil_coverage.mapped_raster_soil.resolution_adequacy_note}
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </CardContent>

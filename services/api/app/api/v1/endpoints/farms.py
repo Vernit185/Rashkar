@@ -39,6 +39,13 @@ from cropnet.services.api.app.services.spatial_extractor import (
     calculate_polygon_area,
     SpatialSoilService
 )
+from cropnet.services.api.app.services.geospatial.geometry import (
+    GeometryValidationError,
+    geojson_to_sampling_polygon,
+    resolve_area_provenance,
+    validate_geojson_geometry,
+)
+from cropnet.services.api.app.services.geospatial.spatial_lookup import analyze_farm_spatial_context
 
 logger = logging.getLogger(__name__)
 
@@ -132,18 +139,25 @@ def _build_farm_response_dict(
     owner_id: uuid.UUID,
     name: str,
     village: Optional[str],
-    taluka: str,
-    district: str,
+    taluka: Optional[str],
+    district: Optional[str],
     state: str,
     irrigation_type: Optional[str],
     water_source: Optional[str],
     geometry_dict: dict,
+    geometry_type: str,
     area_hectares: float,
     area_acres: float,
+    declared_area_hectares: Optional[float],
+    declared_area_acres: Optional[float],
+    effective_area_hectares: Optional[float],
+    effective_area_acres: Optional[float],
+    area_provenance: str,
     centroid_lat: float,
     centroid_lon: float,
     created_at: datetime,
-    updated_at: datetime
+    updated_at: datetime,
+    spatial_context: Optional[Dict[str, Any]] = None,
 ) -> dict:
     return {
         "id": farm_id,
@@ -155,16 +169,77 @@ def _build_farm_response_dict(
         "state": state,
         "irrigation_type": irrigation_type,
         "water_source": water_source,
+        "geometry_type": geometry_type,
         "geometry": geometry_dict,
         "calculated_area_hectares": area_hectares,
         "calculated_area_acres": area_acres,
+        "declared_area_hectares": declared_area_hectares,
+        "declared_area_acres": declared_area_acres,
+        "effective_area_hectares": effective_area_hectares,
+        "effective_area_acres": effective_area_acres,
+        "area_provenance": area_provenance,
         "centroid_latitude": centroid_lat,
         "centroid_longitude": centroid_lon,
         "latitude": centroid_lat,
         "longitude": centroid_lon,
+        "spatial_context": spatial_context,
         "created_at": created_at,
-        "updated_at": updated_at
+        "updated_at": updated_at,
     }
+
+
+def _farm_model_to_dict(
+    f: FarmModel,
+    db: Optional[Session] = None,
+    *,
+    include_spatial_context: bool = False,
+) -> dict:
+    geom_dict = f.geometry_geojson
+    gtype = getattr(f, "geometry_type", None) or (geom_dict.get("type") if isinstance(geom_dict, dict) else "Polygon")
+    calc_ha = float(f.calculated_area_hectares or 0.0)
+    calc_ac = float(f.calculated_area_acres or 0.0)
+    decl_ha = getattr(f, "declared_area_hectares", None)
+    decl_ac = getattr(f, "declared_area_acres", None)
+    area_prov = resolve_area_provenance(
+        geometry_type=gtype,
+        calculated_area_hectares=calc_ha,
+        calculated_area_acres=calc_ac,
+        declared_area_hectares=decl_ha,
+        declared_area_acres=decl_ac,
+    )
+    spatial_ctx = None
+    if include_spatial_context and db is not None:
+        try:
+            validated = validate_geojson_geometry(geom_dict)
+            spatial_ctx = analyze_farm_spatial_context(db, validated, include_live_raster=False)
+        except GeometryValidationError:
+            spatial_ctx = None
+
+    return _build_farm_response_dict(
+        farm_id=uuid.UUID(f.id),
+        owner_id=uuid.UUID(f.owner_id),
+        name=f.name,
+        village=f.village,
+        taluka=f.taluka,
+        district=f.district,
+        state=f.state,
+        irrigation_type=f.irrigation_type,
+        water_source=f.water_source,
+        geometry_dict=geom_dict,
+        geometry_type=gtype,
+        area_hectares=area_prov.calculated_area_hectares,
+        area_acres=area_prov.calculated_area_acres,
+        declared_area_hectares=area_prov.declared_area_hectares,
+        declared_area_acres=area_prov.declared_area_acres,
+        effective_area_hectares=area_prov.effective_area_hectares,
+        effective_area_acres=area_prov.effective_area_acres,
+        area_provenance=getattr(f, "area_provenance", None) or area_prov.area_provenance,
+        centroid_lat=f.centroid_latitude or 0.0,
+        centroid_lon=f.centroid_longitude or 0.0,
+        created_at=f.created_at,
+        updated_at=f.updated_at,
+        spatial_context=spatial_ctx,
+    )
 
 
 @router.post("", response_model=FarmResponse, status_code=status.HTTP_201_CREATED)
@@ -174,55 +249,89 @@ async def create_farm(
     db: Session = Depends(get_db)
 ):
     """
-    Register a new farm with validated GeoJSON polygon boundary.
-    - Calculates geodesic area in metric hectares and acres using WGS84 ellipsoid.
-    - Computes polygon centroid coordinates.
-    - Persists to PostgreSQL/PostGIS and memory cache.
-    - Enforces user ownership.
+    Register a new farm with validated WGS84 GeoJSON geometry (Point, Polygon, or MultiPolygon).
+    - Validates EPSG:4326 [longitude, latitude], topology, rings, and holes.
+    - Calculates geodesic area in metric hectares and acres on WGS84 ellipsoid.
+    - Retains farmer-declared area separately from polygon-calculated area.
+    - Resolves administrative boundaries / agro-climatic intersections strictly from verified spatial layers.
+    - Persists to PostgreSQL/PostGIS and memory cache with owner authorization.
     """
     farm_id = uuid.uuid4()
     now = datetime.utcnow()
 
-    # Calculate geodesic area and centroid
-    geom_dict = payload.geometry.model_dump()
-    poly = shape(geom_dict)
-    area_dict = calculate_polygon_area(poly)
-    c_lat, c_lon = compute_farm_representative_point(geom_dict)
+    try:
+        validated = validate_geojson_geometry(payload.geometry.model_dump())
+        area_prov = resolve_area_provenance(
+            geometry_type=validated.geometry_type,
+            calculated_area_hectares=validated.calculated_area_hectares,
+            calculated_area_acres=validated.calculated_area_acres,
+            declared_area_hectares=payload.declared_area_hectares,
+            declared_area_acres=payload.declared_area_acres,
+        )
+    except GeometryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message) from exc
+
+    spatial_ctx = analyze_farm_spatial_context(db, validated, include_live_raster=False)
+    resolved_admin = spatial_ctx["administrative_lookup"].get("resolved_hierarchy") or {}
+    is_admin_ambiguous = bool(spatial_ctx["administrative_lookup"].get("boundary_ambiguous"))
+
+    taluka = payload.taluka
+    district = payload.district
+    village = payload.village
+    if not is_admin_ambiguous:
+        taluka = taluka or resolved_admin.get("taluka")
+        district = district or resolved_admin.get("district")
+        village = village or resolved_admin.get("village")
+
+    c_lat = validated.representative_latitude
+    c_lon = validated.representative_longitude
 
     farm_dict = _build_farm_response_dict(
         farm_id=farm_id,
         owner_id=current_user.user_id,
         name=payload.name,
-        village=payload.village,
-        taluka=payload.taluka,
-        district=payload.district,
+        village=village,
+        taluka=taluka,
+        district=district,
         state=payload.state,
         irrigation_type=payload.irrigation_type,
         water_source=payload.water_source,
-        geometry_dict=geom_dict,
-        area_hectares=area_dict["hectares"],
-        area_acres=area_dict["acres"],
+        geometry_dict=validated.geojson,
+        geometry_type=validated.geometry_type,
+        area_hectares=area_prov.calculated_area_hectares,
+        area_acres=area_prov.calculated_area_acres,
+        declared_area_hectares=area_prov.declared_area_hectares,
+        declared_area_acres=area_prov.declared_area_acres,
+        effective_area_hectares=area_prov.effective_area_hectares,
+        effective_area_acres=area_prov.effective_area_acres,
+        area_provenance=area_prov.area_provenance,
         centroid_lat=c_lat,
         centroid_lon=c_lon,
         created_at=now,
-        updated_at=now
+        updated_at=now,
+        spatial_context=spatial_ctx,
     )
 
-    # Persist to PostgreSQL if connected
+    # Persist to PostgreSQL/PostGIS if connected
     try:
         db_farm = FarmModel(
             id=str(farm_id),
             owner_id=str(current_user.user_id),
             name=payload.name,
-            village=payload.village,
-            taluka=payload.taluka,
-            district=payload.district,
+            village=village,
+            taluka=taluka,
+            district=district,
             state=payload.state,
             irrigation_type=payload.irrigation_type,
             water_source=payload.water_source,
-            geometry_geojson=payload.geometry.model_dump(),
-            calculated_area_hectares=area_dict["hectares"],
-            calculated_area_acres=area_dict["acres"],
+            geometry_type=validated.geometry_type,
+            geometry_geojson=validated.geojson,
+            geom=validated.wkt,
+            calculated_area_hectares=area_prov.calculated_area_hectares,
+            calculated_area_acres=area_prov.calculated_area_acres,
+            declared_area_hectares=area_prov.declared_area_hectares,
+            declared_area_acres=area_prov.declared_area_acres,
+            area_provenance=area_prov.area_provenance,
             centroid_latitude=c_lat,
             centroid_longitude=c_lon,
             created_at=now,
@@ -256,28 +365,10 @@ async def list_farms(
     try:
         db_farms = db.query(FarmModel).filter(FarmModel.owner_id == str(current_user.user_id)).all()
         for f in db_farms:
-            resp_item = FarmResponse(
-                id=uuid.UUID(f.id),
-                owner_id=uuid.UUID(f.owner_id),
-                name=f.name,
-                village=f.village,
-                taluka=f.taluka,
-                district=f.district,
-                state=f.state,
-                irrigation_type=f.irrigation_type,
-                water_source=f.water_source,
-                geometry=f.geometry_geojson,
-                calculated_area_hectares=f.calculated_area_hectares,
-                calculated_area_acres=f.calculated_area_acres,
-                centroid_latitude=f.centroid_latitude or 0.0,
-                centroid_longitude=f.centroid_longitude or 0.0,
-                latitude=f.centroid_latitude or 0.0,
-                longitude=f.centroid_longitude or 0.0,
-                created_at=f.created_at,
-                updated_at=f.updated_at
-            )
+            item_dict = _farm_model_to_dict(f, db, include_spatial_context=False)
+            resp_item = FarmResponse(**item_dict)
             farms_list.append(resp_item)
-            _FARM_STORAGE[uuid.UUID(f.id)] = resp_item.model_dump()
+            _FARM_STORAGE[uuid.UUID(f.id)] = item_dict
     except Exception as e:
         logger.error("Failed to list farms from database: %s", str(e))
         raise HTTPException(
@@ -327,27 +418,9 @@ async def get_farm(
             detail="You do not have permission to access this farm"
         )
 
-    resp = FarmResponse(
-        id=uuid.UUID(f.id),
-        owner_id=uuid.UUID(f.owner_id),
-        name=f.name,
-        village=f.village,
-        taluka=f.taluka,
-        district=f.district,
-        state=f.state,
-        irrigation_type=f.irrigation_type,
-        water_source=f.water_source,
-        geometry=f.geometry_geojson,
-        calculated_area_hectares=f.calculated_area_hectares,
-        calculated_area_acres=f.calculated_area_acres,
-        centroid_latitude=f.centroid_latitude or 0.0,
-        centroid_longitude=f.centroid_longitude or 0.0,
-        latitude=f.centroid_latitude or 0.0,
-        longitude=f.centroid_longitude or 0.0,
-        created_at=f.created_at,
-        updated_at=f.updated_at
-    )
-    _FARM_STORAGE[farm_id] = resp.model_dump()
+    item_dict = _farm_model_to_dict(f, db, include_spatial_context=True)
+    resp = FarmResponse(**item_dict)
+    _FARM_STORAGE[farm_id] = item_dict
     return resp
 
 
@@ -398,26 +471,58 @@ async def update_farm(
     # Determine updated values
     name = payload.name or (db_farm.name if db_farm else existing_farm["name"])
     village = payload.village if payload.village is not None else (db_farm.village if db_farm else existing_farm.get("village"))
-    taluka = payload.taluka or (db_farm.taluka if db_farm else existing_farm["taluka"])
-    district = payload.district or (db_farm.district if db_farm else existing_farm.get("district", "Pune"))
+    taluka = payload.taluka if payload.taluka is not None else (db_farm.taluka if db_farm else existing_farm.get("taluka"))
+    district = payload.district if payload.district is not None else (db_farm.district if db_farm else existing_farm.get("district"))
     state = payload.state or (db_farm.state if db_farm else existing_farm.get("state", "Maharashtra"))
     irrigation_type = payload.irrigation_type or (db_farm.irrigation_type if db_farm else existing_farm.get("irrigation_type", "unknown"))
     water_source = payload.water_source or (db_farm.water_source if db_farm else existing_farm.get("water_source", "unknown"))
-    
+
+    decl_ha_in = (
+        payload.declared_area_hectares
+        if payload.declared_area_hectares is not None
+        else (getattr(db_farm, "declared_area_hectares", None) if db_farm else existing_farm.get("declared_area_hectares"))
+    )
+    decl_ac_in = (
+        payload.declared_area_acres
+        if payload.declared_area_acres is not None
+        else (getattr(db_farm, "declared_area_acres", None) if db_farm else existing_farm.get("declared_area_acres"))
+    )
+    if payload.declared_area_hectares is not None and payload.declared_area_acres is None:
+        decl_ac_in = None
+    elif payload.declared_area_acres is not None and payload.declared_area_hectares is None:
+        decl_ha_in = None
+
     # Check if geometry updated
     if payload.geometry:
-        geom_dict = payload.geometry.model_dump()
-        poly = shape(geom_dict)
-        area_dict = calculate_polygon_area(poly)
-        c_lat, c_lon = compute_farm_representative_point(geom_dict)
-        area_ha = area_dict["hectares"]
-        area_ac = area_dict["acres"]
+        try:
+            validated = validate_geojson_geometry(payload.geometry.model_dump())
+        except GeometryValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message) from exc
+        geom_dict = validated.geojson
+        geom_type = validated.geometry_type
+        geom_wkt = validated.wkt
+        area_ha = validated.calculated_area_hectares
+        area_ac = validated.calculated_area_acres
+        c_lat = validated.representative_latitude
+        c_lon = validated.representative_longitude
     else:
         geom_dict = db_farm.geometry_geojson if db_farm else existing_farm["geometry"]
+        validated = validate_geojson_geometry(geom_dict)
+        geom_type = getattr(db_farm, "geometry_type", None) or validated.geometry_type
+        geom_wkt = validated.wkt
         area_ha = db_farm.calculated_area_hectares if db_farm else existing_farm["calculated_area_hectares"]
         area_ac = db_farm.calculated_area_acres if db_farm else existing_farm["calculated_area_acres"]
         c_lat = db_farm.centroid_latitude if db_farm else existing_farm["centroid_latitude"]
         c_lon = db_farm.centroid_longitude if db_farm else existing_farm["centroid_longitude"]
+
+    area_prov = resolve_area_provenance(
+        geometry_type=geom_type,
+        calculated_area_hectares=float(area_ha or 0.0),
+        calculated_area_acres=float(area_ac or 0.0),
+        declared_area_hectares=decl_ha_in,
+        declared_area_acres=decl_ac_in,
+    )
+    spatial_ctx = analyze_farm_spatial_context(db, validated, include_live_raster=False)
 
     created_at = db_farm.created_at if db_farm else existing_farm["created_at"]
 
@@ -431,9 +536,14 @@ async def update_farm(
             db_farm.state = state
             db_farm.irrigation_type = irrigation_type
             db_farm.water_source = water_source
+            db_farm.geometry_type = geom_type
             db_farm.geometry_geojson = geom_dict
-            db_farm.calculated_area_hectares = area_ha
-            db_farm.calculated_area_acres = area_ac
+            db_farm.geom = geom_wkt
+            db_farm.calculated_area_hectares = area_prov.calculated_area_hectares
+            db_farm.calculated_area_acres = area_prov.calculated_area_acres
+            db_farm.declared_area_hectares = area_prov.declared_area_hectares
+            db_farm.declared_area_acres = area_prov.declared_area_acres
+            db_farm.area_provenance = area_prov.area_provenance
             db_farm.centroid_latitude = c_lat
             db_farm.centroid_longitude = c_lon
             db_farm.updated_at = now
@@ -457,12 +567,19 @@ async def update_farm(
         irrigation_type=irrigation_type,
         water_source=water_source,
         geometry_dict=geom_dict,
-        area_hectares=area_ha,
-        area_acres=area_ac,
+        geometry_type=geom_type,
+        area_hectares=area_prov.calculated_area_hectares,
+        area_acres=area_prov.calculated_area_acres,
+        declared_area_hectares=area_prov.declared_area_hectares,
+        declared_area_acres=area_prov.declared_area_acres,
+        effective_area_hectares=area_prov.effective_area_hectares,
+        effective_area_acres=area_prov.effective_area_acres,
+        area_provenance=area_prov.area_provenance,
         centroid_lat=c_lat,
         centroid_lon=c_lon,
         created_at=created_at,
-        updated_at=now
+        updated_at=now,
+        spatial_context=spatial_ctx,
     )
     _FARM_STORAGE[farm_id] = updated_dict
     return FarmResponse(**updated_dict)
@@ -537,22 +654,7 @@ def _get_farm_and_verify_owner(farm_id: uuid.UUID, current_user: CurrentUser, db
         try:
             db_farm = db.query(FarmModel).filter(FarmModel.id == str(farm_id)).first()
             if db_farm:
-                farm = {
-                    "id": uuid.UUID(db_farm.id),
-                    "owner_id": uuid.UUID(db_farm.owner_id),
-                    "name": db_farm.name,
-                    "village": db_farm.village,
-                    "taluka": db_farm.taluka,
-                    "district": db_farm.district,
-                    "state": db_farm.state,
-                    "irrigation_type": db_farm.irrigation_type,
-                    "water_source": db_farm.water_source,
-                    "geometry": db_farm.geometry_geojson,
-                    "calculated_area_hectares": db_farm.calculated_area_hectares,
-                    "calculated_area_acres": db_farm.calculated_area_acres,
-                    "centroid_latitude": db_farm.centroid_latitude,
-                    "centroid_longitude": db_farm.centroid_longitude,
-                }
+                farm = _farm_model_to_dict(db_farm, db=None, include_spatial_context=False)
                 _FARM_STORAGE[farm_id] = farm
         except Exception as e:
             logger.error("Database query failed while verifying farm owner: %s", str(e))
@@ -599,15 +701,16 @@ async def analyse_farm_soil(
             fused = _fuse_confirmed_laboratory_measurements(cached, farm_id, farm, db, depth=payload.depth)
             return fused or cached
 
-    # 2. Extract live from polygon boundary
-    coords = farm["geometry"]["coordinates"][0]
-    poly = Polygon(coords)
+    # 2. Extract live from farm geometry (supports Point, Polygon, MultiPolygon)
+    poly = geojson_to_sampling_polygon(farm["geometry"])
     profile = spatial_soil_service.generate_farm_soil_profile(
         farm_id=str(farm_id),
         polygon=poly,
         taluka=farm.get("taluka"),
+        district=farm.get("district"),
+        state=farm.get("state") or "Maharashtra",
         depth=payload.depth,
-        farm_area_hectares=farm.get("calculated_area_hectares")
+        farm_area_hectares=farm.get("effective_area_hectares") or farm.get("calculated_area_hectares")
     )
 
     # 3. Persist profile and parameter observations
@@ -974,7 +1077,7 @@ async def evaluate_farm_advisory(
     ctx_dict = {
         "farm_id": str(farm_id),
         "taluka": farm.get("taluka"),
-        "district": farm.get("district", "Pune"),
+        "district": farm.get("district"),
         "latitude": c_lat,
         "longitude": c_lon,
         "irrigation_available": irrigation_available,

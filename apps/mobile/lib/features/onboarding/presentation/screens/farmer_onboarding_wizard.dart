@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../../core/router/farm_state.dart';
 import '../../../../core/router/route_paths.dart';
 import '../../../../core/utils/browser_geolocation.dart';
+import '../../../../core/utils/device_geolocation_service.dart';
 import '../../../../core/utils/polygon_validator.dart';
 import '../../../../features/farm/models/farm_models.dart' as farm_models;
 import '../../../../features/rashkar/data/rashkar_repository.dart';
@@ -15,7 +16,7 @@ import '../../../../shared/theme/rashkar_colors.dart';
 import '../../../../shared/widgets/centered_page_container.dart';
 import '../../../../shared/widgets/rashkar_ui.dart';
 
-const String kMapTilerApiKey = "TZ8qXSGUgAKX9HPNbzpO";
+const String kOpenStreetMapTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 /// First-Time Farmer Onboarding Wizard (Specification Part 3).
 ///
@@ -178,14 +179,17 @@ class _FarmerOnboardingWizardState extends State<FarmerOnboardingWizard> {
           ),
         );
       } else {
+        final fallbackHint = result.status == LocationCaptureStatus.permissionPermanentlyDenied
+            ? 'Location permission is permanently denied in device settings. Select your region or tap the map manually.'
+            : (result.error ?? 'Could not detect GPS location. Select your region or tap the map manually.');
         setState(() {
           _isLocatingGps = false;
-          _gpsStatusMessage = result.error ?? 'Could not detect GPS location.';
+          _gpsStatusMessage = fallbackHint;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: const Color(0xFFC62828),
-            content: Text(result.error ?? 'GPS permission denied or unavailable. Please select your taluka below.'),
+            content: Text(fallbackHint),
             duration: const Duration(seconds: 4),
           ),
         );
@@ -799,7 +803,7 @@ class _FarmerOnboardingWizardState extends State<FarmerOnboardingWizard> {
                   ),
                   children: [
                     TileLayer(
-                      urlTemplate: 'https://api.maptiler.com/maps/satellite/{z}/{x}/{y}.jpg?key=$kMapTilerApiKey',
+                      urlTemplate: kOpenStreetMapTileUrl,
                       userAgentPackageName: 'com.cropnet.cropnet_mobile',
                       maxZoom: 19,
                     ),
