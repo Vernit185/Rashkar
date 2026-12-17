@@ -15,10 +15,14 @@ from cropnet.services.api.app.services.heat_risk.thermal_indices import (
     calculate_noaa_heat_index,
     calculate_utci_approx,
 )
+from cropnet.services.api.app.services.crop_knowledge.canonical_registry import (
+    resolve_canonical_crop_id,
+)
 
-# Crop phenological thermal physiology (Rashkar CropHeatEngine baseline table).
-CROP_SPECIES_PHYSIOLOGY = {
+# Canonical crop phenological thermal physiology (single authoritative spec per canonical crop ID).
+CANONICAL_CROP_PHYSIOLOGY: Dict[str, Dict[str, Any]] = {
     "soybean": {
+        "canonical_crop_id": "soybean",
         "common_name": "Soybean",
         "base_temp_c": 10.0,
         "optimal_min": 25.0,
@@ -33,6 +37,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "cotton": {
+        "canonical_crop_id": "cotton",
         "common_name": "Cotton",
         "base_temp_c": 12.0,
         "optimal_min": 26.0,
@@ -46,7 +51,8 @@ CROP_SPECIES_PHYSIOLOGY = {
             {"stage_code": "stage_maturity", "stage_name": "Bursting & Harvest", "stage_name_en": "Bursting & Harvest", "das_range": "DAS 151-180", "crit_tmax": 42.0}
         ]
     },
-    "jowar": {
+    "sorghum": {
+        "canonical_crop_id": "sorghum",
         "common_name": "Sorghum (Jowar)",
         "base_temp_c": 10.0,
         "optimal_min": 26.0,
@@ -61,6 +67,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "onion": {
+        "canonical_crop_id": "onion",
         "common_name": "Onion",
         "base_temp_c": 7.0,
         "optimal_min": 20.0,
@@ -74,6 +81,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "sugarcane": {
+        "canonical_crop_id": "sugarcane",
         "common_name": "Sugarcane",
         "base_temp_c": 12.0,
         "optimal_min": 28.0,
@@ -86,6 +94,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "wheat": {
+        "canonical_crop_id": "wheat",
         "common_name": "Wheat",
         "base_temp_c": 4.0,
         "optimal_min": 18.0,
@@ -98,7 +107,8 @@ CROP_SPECIES_PHYSIOLOGY = {
             {"stage_code": "stage_maturity", "stage_name": "Physiological Maturity", "stage_name_en": "Physiological Maturity", "das_range": "DAS 96-115", "crit_tmax": 37.0}
         ]
     },
-    "gram": {
+    "chickpea": {
+        "canonical_crop_id": "chickpea",
         "common_name": "Chickpea (Gram)",
         "base_temp_c": 8.0,
         "optimal_min": 20.0,
@@ -111,7 +121,8 @@ CROP_SPECIES_PHYSIOLOGY = {
             {"stage_code": "stage_maturity", "stage_name": "Pod Maturity & Harvest", "stage_name_en": "Pod Maturity & Harvest", "das_range": "DAS 91-110", "crit_tmax": 38.0}
         ]
     },
-    "tur": {
+    "pigeon_pea": {
+        "canonical_crop_id": "pigeon_pea",
         "common_name": "Pigeon Pea (Tur)",
         "base_temp_c": 10.0,
         "optimal_min": 25.0,
@@ -125,6 +136,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "bajra": {
+        "canonical_crop_id": "bajra",
         "common_name": "Pearl Millet (Bajra)",
         "base_temp_c": 12.0,
         "optimal_min": 28.0,
@@ -139,6 +151,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "maize": {
+        "canonical_crop_id": "maize",
         "common_name": "Maize",
         "base_temp_c": 10.0,
         "optimal_min": 24.0,
@@ -153,6 +166,7 @@ CROP_SPECIES_PHYSIOLOGY = {
         ]
     },
     "groundnut": {
+        "canonical_crop_id": "groundnut",
         "common_name": "Groundnut",
         "base_temp_c": 10.0,
         "optimal_min": 24.0,
@@ -164,7 +178,25 @@ CROP_SPECIES_PHYSIOLOGY = {
             {"stage_code": "stage_pod_development", "stage_name": "Pod Development & Kernel Filling", "stage_name_en": "Pod Development & Kernel Filling", "das_range": "DAS 51-90", "crit_tmax": 35.0},
             {"stage_code": "stage_maturity", "stage_name": "Pod Maturity & Harvest", "stage_name_en": "Pod Maturity & Harvest", "das_range": "DAS 91-115", "crit_tmax": 40.0}
         ]
-    }
+    },
+}
+
+# Explicit legacy-key projection referencing the authoritative CANONICAL_CROP_PHYSIOLOGY objects (no duplication)
+CROP_SPECIES_PHYSIOLOGY: Dict[str, Dict[str, Any]] = {
+    "soybean": CANONICAL_CROP_PHYSIOLOGY["soybean"],
+    "cotton": CANONICAL_CROP_PHYSIOLOGY["cotton"],
+    "jowar": CANONICAL_CROP_PHYSIOLOGY["sorghum"],
+    "sorghum": CANONICAL_CROP_PHYSIOLOGY["sorghum"],
+    "onion": CANONICAL_CROP_PHYSIOLOGY["onion"],
+    "sugarcane": CANONICAL_CROP_PHYSIOLOGY["sugarcane"],
+    "wheat": CANONICAL_CROP_PHYSIOLOGY["wheat"],
+    "gram": CANONICAL_CROP_PHYSIOLOGY["chickpea"],
+    "chickpea": CANONICAL_CROP_PHYSIOLOGY["chickpea"],
+    "tur": CANONICAL_CROP_PHYSIOLOGY["pigeon_pea"],
+    "pigeon_pea": CANONICAL_CROP_PHYSIOLOGY["pigeon_pea"],
+    "bajra": CANONICAL_CROP_PHYSIOLOGY["bajra"],
+    "maize": CANONICAL_CROP_PHYSIOLOGY["maize"],
+    "groundnut": CANONICAL_CROP_PHYSIOLOGY["groundnut"],
 }
 
 def _parse_das_range(value: str):
@@ -200,11 +232,12 @@ class CropHeatEngine:
                growth_stage: Optional[str] = None, days_after_sowing: Optional[int] = None,
                forecast_sun_hours: Optional[float] = None) -> Dict[str, Any]:
         key = (crop_code or "").strip().lower()
-        spec = CROP_SPECIES_PHYSIOLOGY.get(key)
+        canonical_key = resolve_canonical_crop_id(key) or key
+        spec = CANONICAL_CROP_PHYSIOLOGY.get(canonical_key) or CROP_SPECIES_PHYSIOLOGY.get(key)
         if spec is None:
             raise ValueError(
                 f"Crop heat thresholds are not verified for '{crop_code}'. "
-                f"Supported crops: {', '.join(sorted(CROP_SPECIES_PHYSIOLOGY))}."
+                f"Supported canonical crops: {', '.join(sorted(CANONICAL_CROP_PHYSIOLOGY))}."
             )
 
         stage = None
@@ -259,7 +292,9 @@ class CropHeatEngine:
         )
 
         return {
-            "crop_code": key,
+            "crop_code": canonical_key,
+            "canonical_crop_id": canonical_key,
+            "requested_crop_code": key,
             "growth_stage_code": stage["stage_code"],
             "growth_stage_name": stage["stage_name"],
             "critical_tmax_c": crit_tmax,

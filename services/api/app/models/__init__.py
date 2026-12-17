@@ -27,6 +27,14 @@ from .data_foundation import (
     SoilLayerObservationRecordModel,
     ClimateObservationRecordModel,
 )
+from .crop_knowledge_base import (
+    CropKnowledgeFactModel,
+    CropKnowledgeAuditModel,
+    CropKnowledgeConflictModel,
+    CropKnowledgeCycleModel,
+    CropVarietyModel,
+    CropRotationIntercroppingModel,
+)
 from .soil_reports import SoilTestReportModel, SoilMeasurementModel
 from .water import WaterSourceModel, WaterTestReportModel, WaterMeasurementModel
 from .satellite import SatelliteVegetationObservationModel

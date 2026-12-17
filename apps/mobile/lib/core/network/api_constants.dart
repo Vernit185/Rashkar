@@ -59,6 +59,11 @@ class ApiConstants {
   static const String dataFoundationReadiness = '$apiV1Prefix/data-foundation/readiness';
   static const String dataFoundationSources = '$apiV1Prefix/data-foundation/sources';
 
+  // --- Phase 3 Unified Crop Knowledge Base Endpoints ---
+  static const String cropKnowledgeCatalogue = '$apiV1Prefix/crop-knowledge/catalogue';
+  static const String cropKnowledgeCoverage = '$apiV1Prefix/crop-knowledge/coverage';
+  static String cropKnowledgeProfile(String cropRef) => '$apiV1Prefix/crop-knowledge/crops/$cropRef';
+
   // --- Weather Endpoints (nested under farms) ---
   static String farmWeatherCurrent(String farmId) => '$apiV1Prefix/farms/$farmId/weather/current';
   static String farmWeatherForecast(String farmId) => '$apiV1Prefix/farms/$farmId/weather/forecast';

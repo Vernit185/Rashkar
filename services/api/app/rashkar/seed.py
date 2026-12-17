@@ -7,6 +7,13 @@ advisories, income catalogue) — NEVER demo farmers, demo farms, or fake crops.
 from typing import Dict, List, Tuple
 from sqlalchemy.orm import Session
 
+try:
+    from cropnet.services.api.app.services.crop_knowledge.canonical_registry import (
+        resolve_canonical_crop_id,
+    )
+except ImportError:
+    from ..services.crop_knowledge.canonical_registry import resolve_canonical_crop_id
+
 from .engines.income import EXTENDED_OPPORTUNITY_CATALOG
 from .models import (
     RashkarAdvisoryCatalogueModel,

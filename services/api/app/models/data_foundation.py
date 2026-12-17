@@ -152,6 +152,7 @@ class CanonicalCropIdentityModel(Base):
     scientific_name = Column(String(150), nullable=True)
     crop_catalog_id = Column(String(50), nullable=True, index=True)
     category = Column(String(64), nullable=True)
+    cycle_type = Column(String(32), nullable=True, default="annual_seasonal")
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 

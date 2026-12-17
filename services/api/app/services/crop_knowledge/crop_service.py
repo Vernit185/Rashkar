@@ -24,6 +24,10 @@ from cropnet.services.api.app.schemas.crop import (
     MaharashtraSeasonCalendarResponse
 )
 from cropnet.services.api.app.services.crop_knowledge.seed_data import KNOWLEDGE_SOURCES, CROPS_DATA
+from cropnet.services.api.app.services.crop_knowledge.canonical_registry import (
+    CANONICAL_CROP_BY_CODE,
+    resolve_canonical_crop_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -296,8 +300,16 @@ class CropKnowledgeService:
         db: Optional[Session] = None
     ) -> Optional[CropFullProfileResponse]:
         """
-        Retrieve full crop requirement profile by crop ID.
+        Retrieve full crop requirement profile by canonical ID or legacy alias.
         """
+        candidate_ids: List[str] = [crop_id]
+        canonical_id = resolve_canonical_crop_id(crop_id, db=db)
+        if canonical_id and canonical_id not in candidate_ids:
+            candidate_ids.append(canonical_id)
+        spec = CANONICAL_CROP_BY_CODE.get(canonical_id) if canonical_id else None
+        if spec and spec.crop_catalog_id and spec.crop_catalog_id not in candidate_ids:
+            candidate_ids.append(spec.crop_catalog_id)
+
         if db is not None:
             try:
                 crop = (
@@ -310,7 +322,7 @@ class CropKnowledgeService:
                         joinedload(CropCatalogModel.regional_suitability),
                         joinedload(CropCatalogModel.primary_source),
                     )
-                    .filter(CropCatalogModel.id == crop_id)
+                    .filter(CropCatalogModel.id.in_(candidate_ids))
                     .first()
                 )
                 if crop:
@@ -448,7 +460,11 @@ class CropKnowledgeService:
             except Exception as e:
                 logger.debug("DB crop profile fetch error: %s, checking cache", e)
 
-        cached = _CROPS_CACHE.get(crop_id)
+        cached = None
+        for cid in candidate_ids:
+            cached = _CROPS_CACHE.get(cid)
+            if cached:
+                break
         if cached:
             return cached.model_copy(update={
                 "degraded_mode": True,

@@ -1,8 +1,11 @@
 import type {
   AgroClimaticZoneCatalogItem,
   AdminBoundarySearchResponse,
+  CanonicalCropItem,
+  CropKnowledgeCoverageReport,
   DataReadinessReport,
   FarmSpatialAnalysis,
+  UnifiedCropProfile,
   GeoJSONGeometry,
   Farm,
   FarmCreate,
@@ -462,4 +465,30 @@ export const dataFoundationApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+};
+
+export const cropKnowledgeApi = {
+  listCatalogue: (category?: string, cycleType?: string) => {
+    const params = new URLSearchParams();
+    if (category) params.set("category", category);
+    if (cycleType) params.set("cycle_type", cycleType);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<CanonicalCropItem[]>(`/api/v1/crop-knowledge/catalogue${qs}`);
+  },
+  getProfile: (cropRef: string, opts?: { zone_code?: string; district_name?: string; season_code?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.zone_code) params.set("zone_code", opts.zone_code);
+    if (opts?.district_name) params.set("district_name", opts.district_name);
+    if (opts?.season_code) params.set("season_code", opts.season_code);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<UnifiedCropProfile>(`/api/v1/crop-knowledge/crops/${encodeURIComponent(cropRef)}${qs}`);
+  },
+  getCoverage: (opts?: { category?: string; zone_code?: string; season_code?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.category) params.set("category", opts.category);
+    if (opts?.zone_code) params.set("zone_code", opts.zone_code);
+    if (opts?.season_code) params.set("season_code", opts.season_code);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<CropKnowledgeCoverageReport>(`/api/v1/crop-knowledge/coverage${qs}`);
+  },
 };

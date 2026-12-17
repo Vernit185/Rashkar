@@ -25,6 +25,14 @@ from .thermal_indices import (
     compute_crop_heat_vulnerability_score,
 )
 from .wbgt_solver import vapor_pressure_deficit_kpa
+try:
+    from cropnet.services.api.app.services.crop_knowledge.canonical_registry import (
+        resolve_canonical_crop_id as _resolve_canonical_crop_id,
+    )
+except ImportError:
+    from ...services.crop_knowledge.canonical_registry import (
+        resolve_canonical_crop_id as _resolve_canonical_crop_id,
+    )
 
 
 # Literature baseline phenological thermal curves (12 Maharashtra crops)
@@ -580,9 +588,17 @@ class CropHeatEngine:
             crop_cycle.stage_confidence = 1.0
             db.commit()
 
-        # Species parameters & stage thresholds
-        if crop_code in CROP_SPECIES_PHYSIOLOGY:
-            species_spec = CROP_SPECIES_PHYSIOLOGY[crop_code]
+        # Species parameters & stage thresholds (supports canonical + legacy aliases)
+        resolved_code = _resolve_canonical_crop_id(crop_code) or crop_code
+        physiology_key = (
+            crop_code
+            if crop_code in CROP_SPECIES_PHYSIOLOGY
+            else (
+                {"sorghum": "jowar", "chickpea": "gram", "pigeon_pea": "tur"}.get(resolved_code, resolved_code)
+            )
+        )
+        if physiology_key in CROP_SPECIES_PHYSIOLOGY:
+            species_spec = CROP_SPECIES_PHYSIOLOGY[physiology_key]
             supported_stages = species_spec["stages"]
             base_temp = species_spec.get("base_temp_c", 10.0)
             opt_min = species_spec.get("optimal_min", 24.0)
@@ -591,7 +607,7 @@ class CropHeatEngine:
         else:
             db_stages = (
                 db.query(RashkarCropStageModel)
-                .filter(RashkarCropStageModel.crop_code == crop_code)
+                .filter(RashkarCropStageModel.crop_code.in_(list({crop_code, resolved_code})))
                 .order_by(RashkarCropStageModel.sequence_order)
                 .all()
                 if db is not None

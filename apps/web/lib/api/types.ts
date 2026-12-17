@@ -149,6 +149,57 @@ export interface DataReadinessReport {
   };
 }
 
+export interface CanonicalCropItem {
+  canonical_code: string;
+  english_name: string;
+  scientific_name: string;
+  marathi_name: string;
+  hindi_name: string;
+  category: string;
+  cycle_type: "annual_seasonal" | "perennial_horticultural" | string;
+  crop_catalog_id?: string | null;
+  legacy_ids: string[];
+}
+
+export interface UnifiedCropProfile {
+  canonical_crop_code: string;
+  english_name: string;
+  scientific_name: string;
+  marathi_name: string;
+  hindi_name: string;
+  category: string;
+  cycle_type: string;
+  legacy_ids: string[];
+  knowledge_status: "approved_evidence_available" | "regional_only_not_statewide" | "insufficient_evidence" | string;
+  operational_facts: Array<Record<string, any>>;
+  regional_specific_facts: Array<Record<string, any>>;
+  stale_records: Array<Record<string, any>>;
+  approved_varieties: Array<Record<string, any>>;
+  approved_cycles: Array<Record<string, any>>;
+  approved_rotations_intercropping: Array<Record<string, any>>;
+  governance_summary: {
+    pending_review_facts: number;
+    unresolved_conflicts: number;
+    stale_approved_facts: number;
+  };
+}
+
+export interface CropKnowledgeCoverageReport {
+  total_canonical_crops: number;
+  crops_with_approved_agronomic_evidence: number;
+  crops_identity_only_insufficient_evidence: number;
+  filters: Record<string, any>;
+  crops: Array<{
+    canonical_crop_code: string;
+    english_name: string;
+    category: string;
+    cycle_type: string;
+    overall_status: string;
+    unresolved_conflicts_count: number;
+    dimensions: Record<string, string>;
+  }>;
+}
+
 // ── Farms ────────────────────────────────────────────────────────────────────
 
 export interface Farm {

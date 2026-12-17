@@ -17,6 +17,7 @@ from cropnet.services.api.app.schemas.heat_risk import (
     WorkerHeatResponse,
 )
 from cropnet.services.api.app.services.heat_risk.engine import (
+    CANONICAL_CROP_PHYSIOLOGY,
     CROP_SPECIES_PHYSIOLOGY,
     CropHeatEngine,
     WorkerHeatEngine,
@@ -35,12 +36,22 @@ def supported_crops():
         "crops": [
             {
                 "crop_code": key,
+                "canonical_crop_id": spec.get("canonical_crop_id", key),
                 "common_name": spec["common_name"],
                 "night_crit_c": spec["night_crit_c"],
                 "stages": [s["stage_code"] for s in spec["stages"]],
             }
             for key, spec in sorted(CROP_SPECIES_PHYSIOLOGY.items())
-        ]
+        ],
+        "canonical_crops": [
+            {
+                "canonical_crop_id": key,
+                "common_name": spec["common_name"],
+                "night_crit_c": spec["night_crit_c"],
+                "stages": [s["stage_code"] for s in spec["stages"]],
+            }
+            for key, spec in sorted(CANONICAL_CROP_PHYSIOLOGY.items())
+        ],
     }
 
 
