@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from cropnet.services.api.app.models.soil_and_farm import Base
 import cropnet.services.api.app.models.geospatial  # noqa: F401
+import cropnet.services.api.app.models.data_foundation  # noqa: F401
 import cropnet.services.api.app.models.crops  # noqa: F401
 import cropnet.services.api.app.models.weather  # noqa: F401
 import cropnet.services.api.app.models.soil_reports  # noqa: F401

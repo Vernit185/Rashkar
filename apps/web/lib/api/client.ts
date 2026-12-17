@@ -1,6 +1,7 @@
 import type {
   AgroClimaticZoneCatalogItem,
   AdminBoundarySearchResponse,
+  DataReadinessReport,
   FarmSpatialAnalysis,
   GeoJSONGeometry,
   Farm,
@@ -438,4 +439,27 @@ export const spatialApi = {
     if (adminLevel) params.set("admin_level", adminLevel);
     return apiFetch<AdminBoundarySearchResponse>(`/api/v1/spatial/boundaries/search?${params.toString()}`);
   },
+};
+
+export const dataFoundationApi = {
+  getReadiness: () => apiFetch<DataReadinessReport>("/api/v1/data-foundation/readiness"),
+  listSources: () => apiFetch<DataReadinessReport["sources"]>("/api/v1/data-foundation/sources"),
+  ingestCanonicalApy: (versionLabel = "1997-2019-canonical") =>
+    apiFetch<Record<string, any>>(
+      `/api/v1/data-foundation/apy/ingest-canonical?version_label=${encodeURIComponent(versionLabel)}`,
+      { method: "POST" }
+    ),
+  reviewEvidence: (
+    candidateId: string,
+    payload: {
+      target_status: "approved" | "rejected" | "pending_review" | "superseded";
+      comment?: string;
+      reviewed_zone_code?: string;
+      reviewed_canonical_crop_code?: string;
+    }
+  ) =>
+    apiFetch<Record<string, any>>(`/api/v1/data-foundation/evidence/${candidateId}/review`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

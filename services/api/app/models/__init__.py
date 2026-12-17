@@ -13,6 +13,20 @@ from .geospatial import (
     AgroClimaticZoneModel,
     SoilMappingUnitModel,
 )
+from .data_foundation import (
+    DataSourceRegistryModel,
+    DatasetVersionModel,
+    DataIngestionRunModel,
+    DataValidationIssueModel,
+    CanonicalCropIdentityModel,
+    CropAliasMappingModel,
+    ApyObservationModel,
+    SourceDocumentModel,
+    AgriculturalEvidenceCandidateModel,
+    EvidenceReviewAuditModel,
+    SoilLayerObservationRecordModel,
+    ClimateObservationRecordModel,
+)
 from .soil_reports import SoilTestReportModel, SoilMeasurementModel
 from .water import WaterSourceModel, WaterTestReportModel, WaterMeasurementModel
 from .satellite import SatelliteVegetationObservationModel

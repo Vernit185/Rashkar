@@ -55,6 +55,10 @@ class ApiConstants {
   static String spatialFarmAnalysis(String farmId, {bool includeLiveRaster = false}) =>
       '$apiV1Prefix/spatial/farms/$farmId?include_live_raster=$includeLiveRaster';
 
+  // --- Phase 2 Agricultural Data Foundation Endpoints ---
+  static const String dataFoundationReadiness = '$apiV1Prefix/data-foundation/readiness';
+  static const String dataFoundationSources = '$apiV1Prefix/data-foundation/sources';
+
   // --- Weather Endpoints (nested under farms) ---
   static String farmWeatherCurrent(String farmId) => '$apiV1Prefix/farms/$farmId/weather/current';
   static String farmWeatherForecast(String farmId) => '$apiV1Prefix/farms/$farmId/weather/forecast';

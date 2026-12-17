@@ -113,6 +113,42 @@ export interface AdminBoundarySearchResponse {
   message?: string | null;
 }
 
+export interface DataReadinessSubject {
+  subject: string;
+  status: "ready" | "partial" | "stale" | "pending_review" | "missing" | "access_pending" | string;
+  geography_coverage: string;
+  statewide_coverage: boolean;
+  licence_status: string;
+  record_count?: number;
+  stale?: boolean;
+  freshness_note?: string | null;
+  pending_review_count?: number;
+  approved_count?: number;
+}
+
+export interface DataReadinessReport {
+  generated_at: string;
+  subjects: DataReadinessSubject[];
+  sources: Array<{
+    source_key: string;
+    source_name: string;
+    publisher: string;
+    source_category: string;
+    geographic_coverage: string;
+    licence_name: string;
+    licence_status: string;
+    access_status: string;
+    redistribution_allowed: boolean;
+    versions_count: number;
+    latest_version?: string | null;
+    latest_status?: string | null;
+  }>;
+  validation_summary: {
+    error_count: number;
+    warning_count: number;
+  };
+}
+
 // ── Farms ────────────────────────────────────────────────────────────────────
 
 export interface Farm {
