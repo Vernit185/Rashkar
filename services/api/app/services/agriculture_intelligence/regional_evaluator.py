@@ -22,7 +22,11 @@ from cropnet.services.api.app.services.agriculture_intelligence.evidence_gate im
 class RegionalEvaluationResult:
     def __init__(self, crop_id: str):
         self.crop_id = crop_id
-        self.regional_decision_state: DecisionState = DecisionState.REGIONAL_SCREENING_ONLY
+        self.regional_decision_state: DecisionState = DecisionState.REQUIRES_REGIONAL_VALIDATION
+        self.is_disqualified: bool = False
+        self.disqualification_reasons: List[str] = []
+        self.has_regional_evidence: bool = False
+        self.regional_evidence_tier: EvidenceTier = EvidenceTier.UNSUPPORTED
         self.limiting_factors: List[str] = []
         self.warnings: List[str] = []
         self.applied_rules: List[AppliedRuleRecord] = []
@@ -31,8 +35,37 @@ class RegionalEvaluationResult:
 
 class RegionalSuitabilityEvaluator:
     """
-    Evaluates taluka suitability classifications deterministically.
+    Evaluates regional suitability classifications deterministically from
+    actual crop regional records without inventing regional characteristics
+    or hardcoding a 4-taluka boundary.
     """
+
+    @staticmethod
+    def _resolve_regional_record(
+        ctx: FarmContextInput,
+        profile: CropFullProfileResponse,
+        regional_record: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        if regional_record is not None:
+            return regional_record
+        if not ctx.taluka or not profile.regional_suitability:
+            return None
+        clean_taluka = ctx.taluka.strip().lower()
+        clean_district = ctx.district.strip().lower() if ctx.district else None
+        for r in profile.regional_suitability:
+            if r.taluka.strip().lower() == clean_taluka:
+                if clean_district and r.district and r.district.strip().lower() != clean_district:
+                    continue
+                return {
+                    "taluka": r.taluka,
+                    "district": r.district,
+                    "suitability_status": r.suitability_status,
+                    "agronomic_rationale": r.agronomic_rationale,
+                    "limiting_factors": list(r.limiting_factors or []),
+                    "evidence_status": r.evidence_status,
+                    "source_id": r.source_id,
+                }
+        return None
 
     @staticmethod
     def evaluate(
@@ -42,126 +75,211 @@ class RegionalSuitabilityEvaluator:
         citation: Optional[CitationMetadata] = None
     ) -> RegionalEvaluationResult:
         res = RegionalEvaluationResult(crop_id=profile.id)
+        res.citation = citation
         crop_id = profile.id
-        taluka = (ctx.taluka or "").strip().lower()
+        record = RegionalSuitabilityEvaluator._resolve_regional_record(ctx, profile, regional_record)
 
         # -------------------------------------------------------------
-        # 1. Pilot Taluka Screening vs Validation Classification
+        # 1. Record-Driven Regional Suitability Evaluation
         # -------------------------------------------------------------
-        if taluka in ("maval", "mulshi"):
-            # Western Ghats Transition Zone — Governance Policy
-            res.regional_decision_state = DecisionState.REQUIRES_REGIONAL_VALIDATION
-            
-            if crop_id == "chickpea":
-                msg = (
-                    "Maval/Mulshi Western Ghats transition zone features high atmospheric humidity and hilly lateritic soils. "
-                    "Chickpea is vulnerable to Ascochyta blight, Botrytis grey mould, and excessive vegetative growth. "
-                    "Classified as 'requires_regional_validation' under CropNet governance pending local field trials."
-                )
-                res.warnings.append(msg)
-            elif crop_id == "soybean":
-                msg = (
-                    "Mulshi is located in the Western Ghats high-rainfall tract. "
-                    "Prolonged heavy monsoon rain during flowering induces flower drop, poor pod setting, and fungal collar rot. "
-                    "Classified as 'requires_regional_validation' under CropNet governance."
-                )
-                res.warnings.append(msg)
-            elif crop_id == "pomegranate":
-                msg = (
-                    "Persistent atmospheric humidity and monsoon rainfall in the Western Ghats drastically elevate Bacterial Blight "
-                    "(*Xanthomonas axonopodis pv. punicae*) and Phytophthora root rot risks. Classified as 'requires_regional_validation'."
-                )
-                res.warnings.append(msg)
-            else:
+        if record is not None:
+            res.has_regional_evidence = True
+            rec_taluka = record.get("taluka") or ctx.taluka or "unspecified"
+            rec_district = record.get("district") or ctx.district
+            loc_label = f"{rec_taluka} ({rec_district})" if rec_district else rec_taluka
+            status_text = (record.get("suitability_status") or "").strip()
+            status_lower = status_text.lower()
+            ev_status = (record.get("evidence_status") or "").strip().lower()
+            rationale = (record.get("agronomic_rationale") or "").strip()
+            limiting = list(record.get("limiting_factors") or [])
+            source_id = record.get("source_id")
+
+            # Raw source tier checks whether source itself is Tier 1 VERIFIED
+            raw_source_tier = EvidenceGate.get_tier(source_id)
+            res.regional_evidence_tier = raw_source_tier
+
+            for lf in limiting:
+                if lf and lf not in res.limiting_factors:
+                    res.limiting_factors.append(lf)
+
+            if rationale:
+                res.warnings.append(rationale)
+
+            if "unsuitable" in status_lower:
+                if ev_status == "verified_authoritative" and EvidenceGate.can_enforce_hard_disqualification(
+                    raw_source_tier, EnforcementLevel.VERIFIED_HARD_CONSTRAINT
+                ):
+                    res.regional_decision_state = DecisionState.UNSUITABLE_VERIFIED_CONSTRAINT
+                    res.is_disqualified = True
+                    msg = (
+                        f"Regional Exclusion ({loc_label}): {profile.common_name} is marked '{status_text}'. "
+                        f"{rationale}"
+                    ).strip()
+                    res.disqualification_reasons.append(msg)
+                    res.applied_rules.append(AppliedRuleRecord(
+                        rule_id=f"RULE_REGIONAL_RECORD_EXCLUSION_{crop_id.upper()}",
+                        domain="Crop Suitability",
+                        parameter_checked="taluka",
+                        rule_statement=msg,
+                        condition_met=False,
+                        evidence_tier=raw_source_tier,
+                        citation=citation,
+                        claim_verification_status="VERIFIED",
+                        source_id=source_id,
+                        document_title=citation.publication_title if citation else None,
+                        section_or_pages=citation.section_or_pages if citation else None,
+                        supporting_statement=rationale or status_text,
+                        applicability_conditions=f"taluka == '{rec_taluka}'",
+                        enforcement_level=EnforcementLevel.VERIFIED_HARD_CONSTRAINT,
+                        can_trigger_disqualification=True
+                    ))
+                else:
+                    # Regional record marks unsuitable/high disease risk under regional validation or non-Tier-1 source
+                    res.regional_decision_state = DecisionState.REQUIRES_REGIONAL_VALIDATION
+                    res.applied_rules.append(AppliedRuleRecord(
+                        rule_id=f"RULE_REGIONAL_VALIDATION_{crop_id.upper()}",
+                        domain="Crop Suitability",
+                        parameter_checked="taluka",
+                        rule_statement=(
+                            f"{profile.common_name} in {loc_label} is classified '{status_text}' ({ev_status or 'unverified'}) "
+                            "and requires localized regional validation."
+                        ),
+                        condition_met=True,
+                        evidence_tier=raw_source_tier,
+                        citation=citation,
+                        claim_verification_status=(
+                            "CONDITIONAL" if raw_source_tier in (EvidenceTier.VERIFIED, EvidenceTier.CONDITIONALLY_SUPPORTED) else "UNVERIFIED"
+                        ),
+                        source_id=source_id,
+                        document_title=citation.publication_title if citation else None,
+                        section_or_pages=citation.section_or_pages if citation else None,
+                        supporting_statement=rationale or status_text,
+                        applicability_conditions=f"taluka == '{rec_taluka}'",
+                        enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                        can_trigger_disqualification=False
+                    ))
+
+            elif ev_status == "verified_authoritative" and raw_source_tier == EvidenceTier.VERIFIED:
+                res.regional_decision_state = DecisionState.VERIFIED_SUITABLE
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_REGIONAL_VERIFIED_{crop_id.upper()}",
+                    domain="Crop Suitability",
+                    parameter_checked="taluka",
+                    rule_statement=f"{profile.common_name} in {loc_label}: {status_text} (Verified regional record)",
+                    condition_met=True,
+                    evidence_tier=raw_source_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED",
+                    source_id=source_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=rationale or status_text,
+                    applicability_conditions=f"taluka == '{rec_taluka}'",
+                    enforcement_level=EnforcementLevel.ADVISORY_ONLY,
+                    can_trigger_disqualification=False
+                ))
+
+            elif ev_status == "regional_screening":
+                res.regional_decision_state = DecisionState.REGIONAL_SCREENING_ONLY
                 res.warnings.append(
-                    f"CropNet classifies {crop_id.capitalize()} in {taluka.capitalize()} as 'requires_regional_validation' "
-                    "due to lack of published university agronomic trials for Western Ghats transition microclimates."
+                    f"Regional screening baseline for {loc_label} ({status_text}) does NOT substitute for plot-level "
+                    "soil depth, salinity, and drainage verification."
                 )
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_REGIONAL_SCREENING_{crop_id.upper()}",
+                    domain="Crop Suitability",
+                    parameter_checked="taluka",
+                    rule_statement=f"{profile.common_name} in {loc_label}: {status_text} (Regional screening level)",
+                    condition_met=True,
+                    evidence_tier=raw_source_tier,
+                    citation=citation,
+                    claim_verification_status=(
+                        "VERIFIED" if raw_source_tier == EvidenceTier.VERIFIED else "CONDITIONAL"
+                    ),
+                    source_id=source_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=rationale or status_text,
+                    applicability_conditions=f"taluka == '{rec_taluka}'",
+                    enforcement_level=EnforcementLevel.ADVISORY_ONLY,
+                    can_trigger_disqualification=False
+                ))
 
-            res.applied_rules.append(AppliedRuleRecord(
-                rule_id=f"RULE_REGIONAL_VALIDATION_{taluka.upper()}",
-                domain="Crop Suitability",
-                parameter_checked="taluka",
-                rule_statement=f"{taluka.capitalize()} Western Ghats transition zone requires localized field validation (CropNet Regional Governance Policy)",
-                condition_met=True,
-                evidence_tier=EvidenceTier.VERIFIED,
-                citation=citation,
-                claim_verification_status="GOVERNANCE_POLICY",
-                source_id="cropnet_governance",
-                document_title="CropNet Regional Governance & Agroecological Zonation Policy",
-                section_or_pages="Pilot Taluka Protocol",
-                supporting_statement="Ghat transition zones require localized trial validation before commercial recommendation.",
-                applicability_conditions=f"taluka == '{taluka}'",
-                enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
-                can_trigger_disqualification=False
-            ))
+            else:
+                # requires_regional_validation or any other non-verified status
+                res.regional_decision_state = DecisionState.REQUIRES_REGIONAL_VALIDATION
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_REGIONAL_VALIDATION_{crop_id.upper()}",
+                    domain="Crop Suitability",
+                    parameter_checked="taluka",
+                    rule_statement=f"{profile.common_name} in {loc_label}: {status_text} (Requires regional validation)",
+                    condition_met=True,
+                    evidence_tier=raw_source_tier,
+                    citation=citation,
+                    claim_verification_status=(
+                        "CONDITIONAL" if raw_source_tier in (EvidenceTier.VERIFIED, EvidenceTier.CONDITIONALLY_SUPPORTED) else "UNVERIFIED"
+                    ),
+                    source_id=source_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=rationale or status_text,
+                    applicability_conditions=f"taluka == '{rec_taluka}'",
+                    enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                    can_trigger_disqualification=False
+                ))
 
-        elif taluka in ("baramati", "indapur"):
-            # Plain Zone / Scarcity Zone Vertisols
-            res.regional_decision_state = DecisionState.REGIONAL_SCREENING_ONLY
-            res.applied_rules.append(AppliedRuleRecord(
-                rule_id="RULE_REGIONAL_SCREENING_SCARCITY_ZONE",
-                domain="Crop Suitability",
-                parameter_checked="taluka",
-                rule_statement="Baramati/Indapur supported under regional screening for Plain Zone Vertisols (MPKV regional baseline)",
-                condition_met=True,
-                evidence_tier=EvidenceTier.VERIFIED,
-                citation=citation,
-                claim_verification_status="VERIFIED",
-                source_id="mpkv_research_2023",
-                document_title="MPKV Research Recommendations 2023",
-                section_or_pages="Zonal Recommendations",
-                supporting_statement="Macro agroecological recommendations apply to Plain Zone Vertisols.",
-                applicability_conditions="taluka in ('baramati', 'indapur')",
-                enforcement_level=EnforcementLevel.ADVISORY_ONLY,
-                can_trigger_disqualification=False
-            ))
-            res.warnings.append(
-                f"Regional screening for {taluka.capitalize()} represents a macro-zonal agroecological baseline for "
-                "Plain Zone Vertisols. It does NOT constitute individual farm verification. "
-                "Local soil depth, salinity, and water drainage must be tested."
-            )
-
-        else:
-            # Locations outside supported pilot talukas in Maharashtra (Baramati, Indapur, Maval, Mulshi)
-            res.regional_decision_state = DecisionState.REQUIRES_REGIONAL_VALIDATION
-            taluka_display = ctx.taluka.strip() if ctx.taluka else "unspecified location"
-            msg = (
-                f"Taluka '{taluka_display}' is outside CropNet AI's supported pilot talukas in Maharashtra "
-                "(Baramati, Indapur, Maval, Mulshi). Agronomic screening cannot be verified and requires localized field validation."
-            )
-            res.warnings.append(msg)
-            res.limiting_factors.append(
-                "Outside supported pilot coverage area (Baramati, Indapur, Maval, Mulshi); localized soil-climate validation required."
-            )
-            res.applied_rules.append(AppliedRuleRecord(
-                rule_id="RULE_OUTSIDE_PILOT_TALUKA",
-                domain="Crop Suitability",
-                parameter_checked="taluka",
-                rule_statement="Locations outside supported pilot talukas require localized regional validation (CropNet Regional Governance Policy)",
-                condition_met=True,
-                evidence_tier=EvidenceTier.VERIFIED,
-                citation=citation,
-                claim_verification_status="GOVERNANCE_POLICY",
-                source_id="cropnet_governance",
-                document_title="CropNet Regional Governance & Agroecological Zonation Policy",
-                section_or_pages="Pilot Coverage Specification",
-                supporting_statement="Locations outside approved pilot talukas must not default to regional screening approval.",
-                applicability_conditions="taluka not in ('baramati', 'indapur', 'maval', 'mulshi')",
-                enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
-                can_trigger_disqualification=False
-            ))
-
-        # -------------------------------------------------------------
-        # 2. Contextual Inapplicability Guard
-        # -------------------------------------------------------------
-        if taluka in ("maval", "mulshi") and ctx.soil_texture:
-            tex_lower = ctx.soil_texture.lower()
-            if ("gravel" in tex_lower or "shallow" in tex_lower or "laterite" in tex_lower) and crop_id == "chickpea":
+            # Optional record-driven caveat if record rationale itself mentions Vertisols/shallow exclusion
+            if (
+                ctx.soil_texture
+                and "vertisol" in rationale.lower()
+                and any(k in ctx.soil_texture.lower() for k in ("gravel", "shallow", "laterite"))
+            ):
                 res.limiting_factors.append(
-                    "Contextual inapplicability: High-yield gram recommendations developed for "
-                    "medium-to-deep black Vertisols in the Plain Zone cannot be extrapolated "
-                    "to shallow gravelly or lateritic soils in Western Ghats transition tracts."
+                    f"Texture caveat: {profile.common_name} regional record references Vertisols, which may not apply to '{ctx.soil_texture}' soil."
                 )
+
+            return res
+
+        # -------------------------------------------------------------
+        # 2. Missing Regional Evidence — Explicit Uncertainty
+        # -------------------------------------------------------------
+        res.has_regional_evidence = False
+        res.regional_evidence_tier = EvidenceTier.UNSUPPORTED
+        res.regional_decision_state = DecisionState.REQUIRES_REGIONAL_VALIDATION
+
+        if ctx.taluka and ctx.taluka.strip():
+            taluka_display = ctx.taluka.strip()
+            loc_str = f"{taluka_display} ({ctx.district.strip()})" if ctx.district and ctx.district.strip() else taluka_display
+            msg = (
+                f"No verified regional suitability record is available for {profile.common_name} in '{loc_str}'. "
+                "Local agro-climatic and trial validation is required before relying on this crop recommendation."
+            )
+            limiting_msg = f"Unverified regional coverage for '{loc_str}'; localized agro-climatic validation required."
+        else:
+            msg = (
+                f"Farm taluka/location is unspecified; regional suitability for {profile.common_name} "
+                "cannot be verified without location details."
+            )
+            limiting_msg = "Location/taluka unspecified; regional suitability validation required."
+
+        res.warnings.append(msg)
+        res.limiting_factors.append(limiting_msg)
+        res.applied_rules.append(AppliedRuleRecord(
+            rule_id="RULE_REGIONAL_RECORD_UNAVAILABLE",
+            domain="Crop Suitability",
+            parameter_checked="taluka",
+            rule_statement=msg,
+            condition_met=False,
+            evidence_tier=EvidenceTier.UNSUPPORTED,
+            citation=None,
+            claim_verification_status="UNVERIFIED",
+            source_id=None,
+            document_title=None,
+            section_or_pages=None,
+            supporting_statement="No verified regional suitability record exists for the requested location.",
+            applicability_conditions=f"taluka == '{ctx.taluka or ''}'",
+            enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+            can_trigger_disqualification=False
+        ))
 
         return res

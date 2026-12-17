@@ -1,12 +1,12 @@
 """
-CropNet AI — Deterministic Water Availability & Irrigation Evaluator.
+CropNet AI — Deterministic Water Availability, Quality & Irrigation Evaluator.
 
-Evaluates crop hydrological feasibility, provides pomegranate Bahar daily tree
-schedules (liters/tree/day), enforces decoupled chickpea irrigation statements,
-and provides weather-aware conditional advisories.
-Phase 5.1.2: Hardened evidence boundaries, month-only water assumptions no longer
-trigger automatic hard disqualification; rainfall advisory is conditional and probabilistic.
+Evaluates crop hydrological feasibility from CropKnowledge water requirements,
+provides pomegranate Bahar daily tree schedules from daily_water_table, enforces
+decoupled chickpea irrigation frameworks, evaluates verified irrigation water
+quality compatibility (EC, Boron), and keeps hard exclusions strictly Tier-1 gated.
 """
+import re
 from typing import List, Dict, Optional, Any
 from cropnet.services.api.app.schemas.agriculture_intelligence import (
     FarmContextInput,
@@ -19,6 +19,37 @@ from cropnet.services.api.app.schemas.crop import CropFullProfileResponse
 from cropnet.services.api.app.services.agriculture_intelligence.evidence_gate import EvidenceGate
 
 
+def _extract_water_ec_limit(salinity_text: Optional[str]) -> Optional[float]:
+    if not salinity_text:
+        return None
+    m = re.search(r"EC\s*(?:<|up to|<=)\s*([0-9]+(?:\.[0-9]+)?)\s*dS/m", salinity_text, re.IGNORECASE)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def _compute_mrig_oct_range(schedule: List[Dict[str, Any]], tree_age: int) -> Optional[str]:
+    """Compute Met Weeks 40-44 L/tree/day range directly from daily_water_table schedule."""
+    if not schedule:
+        return None
+    age_key = f"year_{min(max(tree_age, 1), 5)}"
+    oct_vals: List[float] = []
+    for row in schedule:
+        mw = row.get("mw")
+        if isinstance(mw, int) and 40 <= mw <= 44:
+            val = row.get(age_key)
+            if val is None:
+                val = row.get("year_4") or row.get("year_5")
+            if isinstance(val, (int, float)):
+                oct_vals.append(float(val))
+    if not oct_vals:
+        return None
+    return f"{min(oct_vals):.1f} to {max(oct_vals):.1f} L/tree/day (Met Weeks 40–44 in Mrig Bahar)"
+
+
 class WaterEvaluationResult:
     def __init__(self, crop_id: str):
         self.crop_id = crop_id
@@ -26,6 +57,7 @@ class WaterEvaluationResult:
         self.limiting_factors: List[str] = []
         self.warnings: List[str] = []
         self.missing_parameters: List[str] = []
+        self.unsupported_parameters: List[str] = []
         self.irrigation_guidance: Optional[Dict[str, Any]] = None
         self.pomegranate_daily_water: Optional[Dict[str, Any]] = None
         self.applied_rules: List[AppliedRuleRecord] = []
@@ -33,7 +65,7 @@ class WaterEvaluationResult:
 
 class WaterAvailabilityEvaluator:
     """
-    Evaluates irrigation requirements and Bahar water schedules deterministically.
+    Evaluates irrigation requirements, water quality compatibility, and Bahar water schedules.
     """
 
     @staticmethod
@@ -44,21 +76,27 @@ class WaterAvailabilityEvaluator:
     ) -> WaterEvaluationResult:
         res = WaterEvaluationResult(crop_id=profile.id)
         crop_id = profile.id
+        wat_req = profile.water
         primary_src_id = profile.sources[0].id if (profile.sources and len(profile.sources) > 0) else None
-        tier = EvidenceGate.get_tier(profile.water.source_id if profile.water else primary_src_id)
+        wat_src_id = wat_req.source_id if wat_req and wat_req.source_id else primary_src_id
+        raw_wat_tier = EvidenceGate.get_tier(wat_src_id)
+        wat_tier = EvidenceGate.get_tier(wat_src_id, wat_req.evidence_status if wat_req else None)
+
+        if wat_req and (
+            wat_req.annual_water_requirement_mm_min is None or wat_req.annual_water_requirement_mm_max is None
+        ):
+            res.unsupported_parameters.append("annual_water_requirement_mm")
 
         # -------------------------------------------------------------
-        # 1. Sugarcane Hydrological & Seasonal Water Constraint (Phase 5.1.3 Hardened)
+        # 1. Sugarcane Hydrological & Seasonal Water Constraint
         # -------------------------------------------------------------
         if crop_id == "sugarcane":
             capacity = (ctx.irrigation_capacity or "").lower()
             source = (ctx.irrigation_source or "").lower()
             query_lower = (ctx.user_query or "").lower()
+            alt_summer = (ctx.alternative_summer_irrigation or "").strip().lower()
 
             if ctx.irrigation_available is False:
-                # Phase 5.1.3: Downgraded to CONDITIONAL_CONSTRAINT.
-                # MPKV Research 2023 Rec. 3 recommends drip irrigation for yield, but does not prove
-                # that rainfed sugarcane is universally disqualified across every microclimate or high-rainfall zone.
                 res.is_disqualified = False
                 msg = (
                     "Hydrological advisory: Sugarcane requires 1500–2500 mm of water throughout its 12–18 month duration "
@@ -88,46 +126,95 @@ class WaterAvailabilityEvaluator:
                     enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
                     can_trigger_disqualification=False
                 ))
-            elif ("dry_by_february" in capacity or "seasonal" in capacity or "february" in source or "runs dry" in query_lower or "आटते" in query_lower or "seasonal" in source or (ctx.proposed_sowing_date and "-02-" in ctx.proposed_sowing_date)):
-                # Phase 5.1.3: Removed February hard disqualification boundary.
-                # No literature establishes February as an absolute calendar boundary.
-                # Evaluates seasonal irrigation adequacy as a conditional water-risk assessment and asks about alternative water sources.
-                res.is_disqualified = False
-                msg = (
-                    "Hydrological risk / Conditional constraint: Sugarcane requires assured water throughout its 12–18 month duration "
-                    "(1000–1500 mm under drip, 2000–3000 mm under furrow per MPKV PoP 2023). A seasonal water source that depletes "
-                    "before or during the summer tillering and stem elongation phase (March–May) creates acute moisture stress, "
-                    "unless supplemental alternative irrigation (e.g. farm ponds / shet tale, canal rotation turns, or tankers) is available. "
-                    "Evaluate alternative summer irrigation before proceeding."
+            else:
+                has_seasonal_risk = (
+                    "dry_by_february" in capacity
+                    or "seasonal" in capacity
+                    or "february" in source
+                    or "runs dry" in query_lower
+                    or "आटते" in query_lower
+                    or "seasonal" in source
+                    or (ctx.proposed_sowing_date and "-02-" in ctx.proposed_sowing_date and "perennial" not in capacity)
                 )
-                res.warnings.append(msg)
-                res.limiting_factors.append(
-                    "Seasonal water depletion during summer tillering/formative stage (March–May) causes severe moisture deficit unless alternative irrigation is available."
-                )
-                res.missing_parameters.append("alternative_summer_irrigation")
-                res.applied_rules.append(AppliedRuleRecord(
-                    rule_id="RULE_SUGARCANE_SUMMER_WATER_DEPLETION",
-                    domain="Irrigation Intelligence",
-                    parameter_checked="irrigation_capacity",
-                    rule_statement="Sugarcane requires perennial water; evaluate alternative summer irrigation sources (farm ponds, canal turns, tankers) during March–May tillering",
-                    condition_met=False,
-                    evidence_tier=EvidenceTier.CONDITIONALLY_SUPPORTED,
-                    citation=citation,
-                    claim_verification_status="CONDITIONALLY_SUPPORTED",
-                    source_id="mpkv_pop_2023",
-                    document_title="Package of Practices for Field Crops of Western Maharashtra",
-                    section_or_pages="Compendium requires physical inspection",
-                    supporting_statement="Summer moisture stress severely restricts tillering and cane yield unless supplemental water is provided.",
-                    applicability_conditions="seasonal water capacity with summer moisture deficit",
-                    enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
-                    can_trigger_disqualification=False
-                ))
+                if has_seasonal_risk:
+                    if alt_summer and alt_summer not in ("none", "no", "false", "unavailable"):
+                        res.applied_rules.append(AppliedRuleRecord(
+                            rule_id="RULE_SUGARCANE_SUMMER_WATER_MITIGATED",
+                            domain="Irrigation Intelligence",
+                            parameter_checked="alternative_summer_irrigation",
+                            rule_statement=f"Alternative summer irrigation source confirmed ({ctx.alternative_summer_irrigation}) to cover March–May formative stage",
+                            condition_met=True,
+                            evidence_tier=EvidenceTier.CONDITIONALLY_SUPPORTED,
+                            citation=citation,
+                            claim_verification_status="CONDITIONALLY_SUPPORTED",
+                            source_id="mpkv_pop_2023",
+                            document_title="Package of Practices for Field Crops of Western Maharashtra",
+                            section_or_pages="Compendium requires physical inspection",
+                            supporting_statement="Supplemental summer irrigation mitigates dry-season moisture stress.",
+                            applicability_conditions="alternative_summer_irrigation is provided",
+                            enforcement_level=EnforcementLevel.ADVISORY_ONLY,
+                            can_trigger_disqualification=False
+                        ))
+                    elif alt_summer in ("none", "no", "false", "unavailable"):
+                        msg = (
+                            "Hydrological risk: Primary water source is seasonal and NO alternative summer irrigation "
+                            "source is available during March–May peak evaporative demand for Sugarcane."
+                        )
+                        res.warnings.append(msg)
+                        res.limiting_factors.append(msg)
+                        res.applied_rules.append(AppliedRuleRecord(
+                            rule_id="RULE_SUGARCANE_SUMMER_WATER_DEPLETION",
+                            domain="Irrigation Intelligence",
+                            parameter_checked="alternative_summer_irrigation",
+                            rule_statement=msg,
+                            condition_met=False,
+                            evidence_tier=EvidenceTier.CONDITIONALLY_SUPPORTED,
+                            citation=citation,
+                            claim_verification_status="CONDITIONALLY_SUPPORTED",
+                            source_id="mpkv_pop_2023",
+                            document_title="Package of Practices for Field Crops of Western Maharashtra",
+                            section_or_pages="Compendium requires physical inspection",
+                            supporting_statement="Summer moisture stress severely restricts tillering and cane yield without supplemental water.",
+                            applicability_conditions="alternative_summer_irrigation == 'none'",
+                            enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                            can_trigger_disqualification=False
+                        ))
+                    else:
+                        res.is_disqualified = False
+                        msg = (
+                            "Hydrological risk / Conditional constraint: Sugarcane requires assured water throughout its 12–18 month duration "
+                            "(1000–1500 mm under drip, 2000–3000 mm under furrow per MPKV PoP 2023). A seasonal water source that depletes "
+                            "before or during the summer tillering and stem elongation phase (March–May) creates acute moisture stress, "
+                            "unless supplemental alternative irrigation (e.g. farm ponds / shet tale, canal rotation turns, or tankers) is available. "
+                            "Evaluate alternative summer irrigation before proceeding."
+                        )
+                        res.warnings.append(msg)
+                        res.limiting_factors.append(
+                            "Seasonal water depletion during summer tillering/formative stage (March–May) causes severe moisture deficit unless alternative irrigation is available."
+                        )
+                        res.missing_parameters.append("alternative_summer_irrigation")
+                        res.applied_rules.append(AppliedRuleRecord(
+                            rule_id="RULE_SUGARCANE_SUMMER_WATER_DEPLETION",
+                            domain="Irrigation Intelligence",
+                            parameter_checked="irrigation_capacity",
+                            rule_statement="Sugarcane requires perennial water; evaluate alternative summer irrigation sources (farm ponds, canal turns, tankers) during March–May tillering",
+                            condition_met=False,
+                            evidence_tier=EvidenceTier.CONDITIONALLY_SUPPORTED,
+                            citation=citation,
+                            claim_verification_status="CONDITIONALLY_SUPPORTED",
+                            source_id="mpkv_pop_2023",
+                            document_title="Package of Practices for Field Crops of Western Maharashtra",
+                            section_or_pages="Compendium requires physical inspection",
+                            supporting_statement="Summer moisture stress severely restricts tillering and cane yield unless supplemental water is provided.",
+                            applicability_conditions="seasonal water capacity with summer moisture deficit",
+                            enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                            can_trigger_disqualification=False
+                        ))
 
         # -------------------------------------------------------------
         # 2. Pomegranate Bahar-Specific Daily Water Schedules
         # -------------------------------------------------------------
         elif crop_id == "pomegranate":
-            # If farmer faces summer water scarcity after February
             if ctx.water_scarcity_period and "february" in ctx.water_scarcity_period.lower():
                 res.applied_rules.append(AppliedRuleRecord(
                     rule_id="RULE_POMEGRANATE_BAHAR_SELECTION_WATER_SCARCITY",
@@ -156,20 +243,20 @@ class WaterAvailabilityEvaluator:
                     )
                 }
 
-            # Retrieve exact daily schedule if Bahar and age are known
-            dwt = profile.water.daily_water_table if profile.water else None
+            dwt = wat_req.daily_water_table if wat_req else None
             if dwt and ctx.target_bahar:
                 bahar_key = ctx.target_bahar.lower()
                 age = ctx.tree_age_years or 4
                 if bahar_key in dwt:
                     bahar_data = dwt[bahar_key]
                     schedule = bahar_data.get("schedule", []) if isinstance(bahar_data, dict) else []
+                    oct_range = _compute_mrig_oct_range(schedule, age) if bahar_key == "mrig_bahar" else None
                     res.pomegranate_daily_water = {
                         "unit": "liters_per_tree_per_day",
                         "bahar": bahar_key,
                         "tree_age_years": age,
                         "weekly_schedule": schedule,
-                        "october_range_liters_day": "28.3 to 34.2 L/tree/day (Met Weeks 40–44 in Mrig Bahar)" if bahar_key == "mrig_bahar" else None,
+                        "october_range_liters_day": oct_range,
                         "annual_water_mm": None,
                         "provenance_note": "ICAR-NRCP & MANAGE (2022) Table 1–3, pp. 45–46. Annual millimeter requirement is unverified (NULL)."
                     }
@@ -192,10 +279,9 @@ class WaterAvailabilityEvaluator:
                     ))
 
         # -------------------------------------------------------------
-        # 3. Chickpea Decoupled Irrigation & Weather-Aware Advisory (Phase 5.1.2)
+        # 3. Chickpea Decoupled Irrigation & Weather-Aware Advisory
         # -------------------------------------------------------------
         elif crop_id == "chickpea":
-            # Decoupled schedule presentation
             res.irrigation_guidance = {
                 "management_strategy": "DECOUPLED_FRAMEWORKS",
                 "icrisat_2010_framework": {
@@ -229,7 +315,6 @@ class WaterAvailabilityEvaluator:
                 can_trigger_disqualification=False
             ))
 
-            # Phase 5.1.2: Weather-aware irrigation conditional advisory (not automatic instruction)
             if ctx.forecast_rain_mm_48h is not None and ctx.forecast_rain_mm_48h > 0:
                 rain_amt = ctx.forecast_rain_mm_48h
                 advisory_msg = (
@@ -263,5 +348,146 @@ class WaterAvailabilityEvaluator:
                     res.missing_parameters.append("drainage")
                 if not ctx.days_after_sowing and not ctx.growth_stage:
                     res.missing_parameters.append("growth_stage")
+
+        # -------------------------------------------------------------
+        # 4. Generic Crop Water Dependency & Rainfed Compatibility
+        # -------------------------------------------------------------
+        if ctx.irrigation_available is None:
+            res.missing_parameters.append("irrigation_available")
+        elif wat_req is not None and crop_id != "sugarcane":
+            if ctx.irrigation_available is False and not wat_req.rainfed_suitable:
+                msg = (
+                    f"{profile.common_name} is not documented as rainfed-suitable "
+                    f"(irrigation dependency: {wat_req.irrigation_dependency})."
+                )
+                res.warnings.append(msg)
+                res.limiting_factors.append(msg)
+                can_disqualify = EvidenceGate.can_enforce_hard_disqualification(
+                    raw_wat_tier, EnforcementLevel.VERIFIED_HARD_CONSTRAINT
+                ) and (wat_req.evidence_status == "verified_authoritative")
+                if can_disqualify:
+                    res.is_disqualified = True
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_WATER_IRRIGATED_REQUIRED_{crop_id.upper()}",
+                    domain="Irrigation Intelligence",
+                    parameter_checked="irrigation_available",
+                    rule_statement=msg,
+                    condition_met=False,
+                    evidence_tier=wat_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED" if wat_tier == EvidenceTier.VERIFIED else "CONDITIONAL",
+                    source_id=wat_src_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=wat_req.irrigation_dependency,
+                    applicability_conditions="irrigation_available is False and not rainfed_suitable",
+                    enforcement_level=(
+                        EnforcementLevel.VERIFIED_HARD_CONSTRAINT if can_disqualify else EnforcementLevel.CONDITIONAL_CONSTRAINT
+                    ),
+                    can_trigger_disqualification=can_disqualify
+                ))
+            elif ctx.irrigation_available is True:
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_WATER_AVAILABILITY_{crop_id.upper()}",
+                    domain="Irrigation Intelligence",
+                    parameter_checked="irrigation_available",
+                    rule_statement=f"Irrigation access available for {profile.common_name} ({wat_req.irrigation_dependency})",
+                    condition_met=True,
+                    evidence_tier=wat_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED" if wat_tier == EvidenceTier.VERIFIED else "CONDITIONAL",
+                    source_id=wat_src_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=wat_req.irrigation_dependency,
+                    applicability_conditions="irrigation_available is True",
+                    enforcement_level=EnforcementLevel.ADVISORY_ONLY,
+                    can_trigger_disqualification=False
+                ))
+
+        # -------------------------------------------------------------
+        # 5. Irrigation Water Chemistry Compatibility (Verified Thresholds Only)
+        # -------------------------------------------------------------
+        if ctx.irrigation_water_boron_mg_l is not None and crop_id == "pomegranate":
+            boron = ctx.irrigation_water_boron_mg_l
+            if boron > 1.5:
+                msg = (
+                    f"Irrigation water Boron ({boron} mg/L) exceeds documented pomegranate toxicity limit "
+                    "(> 1.5 ppm per ICAR-NRCP & MANAGE 2022)."
+                )
+                res.warnings.append(msg)
+                res.limiting_factors.append(msg)
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id="RULE_WATER_BORON_POMEGRANATE",
+                    domain="Water Quality Intelligence",
+                    parameter_checked="irrigation_water_boron_mg_l",
+                    rule_statement=msg,
+                    condition_met=False,
+                    evidence_tier=raw_wat_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED",
+                    source_id="icar_nrcp_manage_2022",
+                    document_title="Pomegranate Cultivation, Processing and Value Addition",
+                    section_or_pages="Site Selection",
+                    supporting_statement="Boron toxicity above 1.5 ppm.",
+                    applicability_conditions="irrigation_water_boron_mg_l > 1.5",
+                    enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                    can_trigger_disqualification=False
+                ))
+
+        if ctx.irrigation_water_ec_ds_m is not None and profile.soil:
+            water_ec = ctx.irrigation_water_ec_ds_m
+            max_ec = _extract_water_ec_limit(profile.soil.salinity_sensitivity)
+            if max_ec is not None and water_ec > max_ec:
+                msg = (
+                    f"Irrigation water EC ({water_ec} dS/m) exceeds {profile.common_name} documented salinity threshold "
+                    f"({max_ec} dS/m)."
+                )
+                res.warnings.append(msg)
+                res.limiting_factors.append(msg)
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_WATER_EC_{crop_id.upper()}",
+                    domain="Water Quality Intelligence",
+                    parameter_checked="irrigation_water_ec_ds_m",
+                    rule_statement=msg,
+                    condition_met=False,
+                    evidence_tier=wat_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED" if wat_tier == EvidenceTier.VERIFIED else "CONDITIONAL",
+                    source_id=wat_src_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=profile.soil.salinity_sensitivity,
+                    applicability_conditions=f"irrigation_water_ec_ds_m > {max_ec}",
+                    enforcement_level=EnforcementLevel.CONDITIONAL_CONSTRAINT,
+                    can_trigger_disqualification=False
+                ))
+            elif max_ec is not None and water_ec <= max_ec:
+                res.applied_rules.append(AppliedRuleRecord(
+                    rule_id=f"RULE_WATER_EC_{crop_id.upper()}_OK",
+                    domain="Water Quality Intelligence",
+                    parameter_checked="irrigation_water_ec_ds_m",
+                    rule_statement=f"Irrigation water EC ({water_ec} dS/m) is within {profile.common_name} tolerance (<= {max_ec} dS/m)",
+                    condition_met=True,
+                    evidence_tier=wat_tier,
+                    citation=citation,
+                    claim_verification_status="VERIFIED" if wat_tier == EvidenceTier.VERIFIED else "CONDITIONAL",
+                    source_id=wat_src_id,
+                    document_title=citation.publication_title if citation else None,
+                    section_or_pages=citation.section_or_pages if citation else None,
+                    supporting_statement=profile.soil.salinity_sensitivity,
+                    applicability_conditions=f"irrigation_water_ec_ds_m <= {max_ec}",
+                    enforcement_level=EnforcementLevel.ADVISORY_ONLY,
+                    can_trigger_disqualification=False
+                ))
+
+        if ctx.irrigation_water_sar is not None and ctx.irrigation_water_sar > 10.0:
+            res.warnings.append(
+                f"Irrigation water SAR ({ctx.irrigation_water_sar}) indicates moderate-to-high sodicity hazard (IS 11624:2019); gypsum/infiltration management advised."
+            )
+        if ctx.irrigation_water_rsc_meq_l is not None and ctx.irrigation_water_rsc_meq_l > 2.5:
+            res.warnings.append(
+                f"Irrigation water RSC ({ctx.irrigation_water_rsc_meq_l} meq/L) exceeds safe threshold (<= 2.5 meq/L per IS 11624:2019)."
+            )
 
         return res

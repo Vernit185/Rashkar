@@ -27,7 +27,13 @@ def _load() -> None:
             return
         _state["attempted"] = True
         try:
+            import os
+            os.environ.setdefault("OMP_NUM_THREADS", "1")
             import torch  # noqa: F401
+            try:
+                torch.set_num_threads(1)
+            except Exception:
+                pass
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
             processor = AutoImageProcessor.from_pretrained(MODEL_ID)

@@ -118,15 +118,19 @@ class KnowledgeRetriever:
         self,
         crop_id: str,
         taluka: str,
+        district: Optional[str] = None,
         db: Optional[Session] = None
     ) -> Optional[Dict[str, Any]]:
-        """Retrieve taluka-specific regional suitability record."""
+        """Retrieve taluka-specific (and optionally district-matched) regional suitability record."""
         profile = self.get_crop_profile(crop_id=crop_id, db=db)
-        if not profile or not profile.regional_suitability:
+        if not profile or not profile.regional_suitability or not taluka:
             return None
         clean_taluka = taluka.strip().lower()
+        clean_district = district.strip().lower() if district else None
         for r in profile.regional_suitability:
             if r.taluka.strip().lower() == clean_taluka:
+                if clean_district and r.district and r.district.strip().lower() != clean_district:
+                    continue
                 return {
                     "taluka": r.taluka,
                     "district": r.district,

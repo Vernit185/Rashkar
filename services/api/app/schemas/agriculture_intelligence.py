@@ -75,6 +75,7 @@ class FarmContextInput(BaseModel):
     drainage: Optional[str] = Field(None, description="Drainage condition (e.g. Well-drained, Moderate, Poor / Waterlogged)")
     water_table_depth: Optional[str] = Field(None, description="Water table depth category ('deep', 'moderate', 'high', 'shallow')")
     water_table_depth_m: Optional[float] = Field(None, ge=0.0, le=100.0, description="Measured water table depth in meters")
+    subsoil_hardpan: Optional[bool] = Field(None, description="Confirmed impermeable subsoil hardpan or rock lens")
     standing_water_days: Optional[int] = Field(None, ge=0, le=60, description="Days standing water persists after rainfall")
     electrical_conductivity_ds_m: Optional[float] = Field(None, ge=0.0, le=30.0, description="Soil EC in dS/m (1:2 extract)")
     
@@ -112,7 +113,12 @@ class FarmContextInput(BaseModel):
     actual_recorded_rain_mm: Optional[float] = Field(None, ge=0.0, le=1000.0, description="Actual recorded soaking rainfall before sowing (mm)")
     monsoon_arrived: Optional[bool] = Field(None, description="Whether South-West Monsoon has officially arrived")
 
-    # Real-time weather & forecast
+    # Real-time weather, rainfall & irrigation quality
+    annual_rainfall_mm: Optional[float] = Field(None, ge=0.0, le=6000.0, description="Observed or climatological annual rainfall at farm in mm")
+    irrigation_water_sar: Optional[float] = Field(None, ge=0.0, le=100.0, description="Irrigation water Sodium Adsorption Ratio (SAR)")
+    irrigation_water_boron_mg_l: Optional[float] = Field(None, ge=0.0, le=50.0, description="Irrigation water Boron concentration in mg/L")
+    irrigation_water_rsc_meq_l: Optional[float] = Field(None, ge=0.0, le=50.0, description="Irrigation water Residual Sodium Carbonate (RSC) in meq/L")
+    irrigation_water_ph: Optional[float] = Field(None, ge=3.0, le=11.0, description="Irrigation water pH")
     forecast_max_temp_c: Optional[float] = Field(None, description="Forecasted maximum daily temperature in Celsius")
     forecast_min_temp_c: Optional[float] = Field(None, description="Forecasted minimum daily temperature in Celsius")
     reproductive_temp_max_c: Optional[float] = Field(None, description="Maximum daily temperature during reproductive stage in Celsius")
@@ -180,8 +186,14 @@ class CropEvaluationOutcome(BaseModel):
     irrigation_guidance: Optional[Dict[str, Any]] = None
     pomegranate_daily_water: Optional[Dict[str, Any]] = None
     missing_information: List[str] = Field(default_factory=list)
+    unsupported_parameters: List[str] = Field(default_factory=list)
     uncertainty_notes: List[str] = Field(default_factory=list)
     
+    # Transparent deterministic ranking & evidence confidence (Phase 0 Stabilization)
+    suitability_rank: Optional[int] = Field(None, description="Deterministic 1-based ranking position among evaluated candidates")
+    evidence_confidence: Optional[str] = Field(None, description="Evidence confidence level distinct from suitability")
+    ranking_rationale: Optional[str] = Field(None, description="Deterministic rationale for ranking position")
+
     # Provenance
     applied_rules: List[AppliedRuleRecord] = Field(default_factory=list)
     citations: List[CitationMetadata] = Field(default_factory=list)
@@ -246,6 +258,7 @@ class ExplainDecisionRequest(BaseModel):
     language: Optional[str] = Field(default="en", description="Target explanation language: 'en' or 'mr'")
     focus_crop: Optional[str] = Field(None, description="Optional specific crop_id to focus the explanation on")
     query: Optional[str] = Field(None, description="Optional specific farmer question or query to evaluate")
+    response_mode: Optional[str] = Field(default=None, description="Response length mode: 'QUICK' (default), 'STANDARD', or 'DETAILED'")
 
 
 class ConversationMessage(BaseModel):
@@ -266,6 +279,7 @@ class ConversationRequest(BaseModel):
     language: Optional[str] = Field(default="en", description="Language preference: 'en' or 'mr'")
     history: Optional[List[ConversationMessage]] = Field(default_factory=list, description="Bounded prior conversation turns")
     submitted_answers: Optional[Dict[str, Any]] = Field(None, description="Optional diagnostic parameter updates to trigger deterministic re-evaluation")
+    response_mode: Optional[str] = Field(default=None, description="Response length mode: 'QUICK' (default), 'STANDARD', or 'DETAILED'")
 
 
 class AdvisoryObservationItem(BaseModel):
@@ -280,7 +294,7 @@ class AdvisoryObservationItem(BaseModel):
 
 class StructuredAdvisoryCard(BaseModel):
     """
-    Structured farmer-facing advisory card matching the 6 standard UI sections.
+    Structured farmer-facing advisory card matching the standard UI sections.
     """
     title: str = Field(..., description="Advisory card title")
     direct_answer: str = Field(..., description="Short, direct answer to the farmer's question")
@@ -291,6 +305,10 @@ class StructuredAdvisoryCard(BaseModel):
     what_needs_attention: List[str] = Field(default_factory=list, description="Key limiting factors, missing info, or constraints")
     next_steps: List[str] = Field(default_factory=list, description="Numbered recommended actions")
     evidence_references: List[str] = Field(default_factory=list, description="Authoritative institutional source references")
+    key_reasons: Optional[List[str]] = Field(default_factory=list, description="Concise bullet points explaining reasons if needed")
+    recommended_action: Optional[str] = Field(default=None, description="Single practical next action for the farmer")
+    limitations: Optional[List[str]] = Field(default_factory=list, description="Verified agronomic constraints and risks")
+    response_mode: Optional[str] = Field(default="QUICK", description="Mode used for this advisory card ('QUICK', 'STANDARD', 'DETAILED')")
 
 
 class AgriculturalExplanationResponse(BaseModel):
@@ -300,6 +318,11 @@ class AgriculturalExplanationResponse(BaseModel):
     decision_id: str
     language: str
     explanation_text: str
+    response_mode: str = Field(default="QUICK", description="Response brevity mode applied: 'QUICK', 'STANDARD', or 'DETAILED'")
+    direct_answer: Optional[str] = Field(default=None, description="Direct answer isolated from explanation")
+    recommended_action: Optional[str] = Field(default=None, description="Single practical action recommended")
+    key_reasons: List[str] = Field(default_factory=list, description="Concise bullet points explaining reasons")
+    limitations: List[str] = Field(default_factory=list, description="Verified agronomic constraints")
     generation_source: str = Field(..., description="'llm_qwen3_8b' or 'deterministic_fallback'")
     validation_passed: bool = Field(..., description="Whether output passed numerical and constraint guardrails")
     validation_warnings: List[str] = Field(default_factory=list, description="Guardrail warnings or failure notes")

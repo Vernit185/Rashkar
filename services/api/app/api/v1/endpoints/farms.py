@@ -743,17 +743,38 @@ def _fuse_confirmed_laboratory_measurements(
             logger.warning("Skipping scientifically invalid laboratory soil_ph: %s (must be 3.0-11.0)", val)
 
     # 2. Precedence: organic_carbon (Strict agronomic bounds: 0.0 to 15.0%)
+    oc_for_n: Optional[float] = None
     if "organic_carbon" in latest_by_param:
         m = latest_by_param["organic_carbon"]
         val = m.farmer_corrected_value if m.farmer_corrected_value is not None else (
             m.normalized_value if m.normalized_value is not None else m.original_value
         )
         if val is not None and 0.0 <= val <= 15.0:
+            oc_for_n = val
             if profile.organic_carbon and profile.organic_carbon.verification_status != VerificationStatus.LABORATORY_VERIFIED:
                 profile.additional_parameters["isric_soc"] = profile.organic_carbon
             profile.organic_carbon = _make_lab_obs("soc", m, "Soil Organic Carbon (Laboratory Measured)", "Farmer-confirmed laboratory measurement.")
         else:
             logger.warning("Skipping scientifically invalid laboratory organic_carbon: %s", val)
+    elif "organic_matter" in latest_by_param:
+        m = latest_by_param["organic_matter"]
+        val = m.farmer_corrected_value if m.farmer_corrected_value is not None else (
+            m.normalized_value if m.normalized_value is not None else m.original_value
+        )
+        if val is not None and 0.0 <= val <= 25.0:
+            # Standard Van Bemmelen agronomic conversion: SOC % = SOM % / 1.724
+            oc_val = round(val / 1.724, 2)
+            oc_for_n = oc_val
+            if profile.organic_carbon and profile.organic_carbon.verification_status != VerificationStatus.LABORATORY_VERIFIED:
+                profile.additional_parameters["isric_soc"] = profile.organic_carbon
+            profile.organic_carbon = _make_lab_obs(
+                "soc", m, "Soil Organic Carbon (from Organic Matter)",
+                f"Calculated from farmer-confirmed Organic Matter ({val}%) using Van Bemmelen factor (OM / 1.724)."
+            )
+            profile.organic_carbon.value = oc_val
+            profile.organic_carbon.unit = "%"
+        else:
+            logger.warning("Skipping scientifically invalid laboratory organic_matter: %s", val)
 
     # 3. Precedence: electrical_conductivity (Strict agronomic bounds: 0.0 to 30.0 dS/m)
     if "electrical_conductivity" in latest_by_param:
@@ -768,21 +789,21 @@ def _fuse_confirmed_laboratory_measurements(
         else:
             logger.warning("Skipping scientifically invalid laboratory electrical_conductivity: %s", val)
 
-    # 4. Precedence: available_nitrogen
+    # 4. Precedence: available_nitrogen (never derive/fabricate from OC)
     if "available_nitrogen" in latest_by_param:
         m = latest_by_param["available_nitrogen"]
         profile.available_nitrogen = _make_lab_obs(
             "available_nitrogen", m, "Available Nitrogen (Laboratory Measured)", "Farmer-confirmed laboratory measurement (alkaline permanganate)."
         )
 
-    # 5. Precedence: available_phosphorus
+    # 5. Precedence: available_phosphorus (only direct bioavailable measurement; preserve elemental phosphorus in additional_parameters)
     if "available_phosphorus" in latest_by_param:
         m = latest_by_param["available_phosphorus"]
         profile.available_phosphorus = _make_lab_obs(
             "available_phosphorus", m, "Available Phosphorus (Laboratory Measured)", "Farmer-confirmed laboratory measurement (Olsen P2O5)."
         )
 
-    # 6. Precedence: available_potassium
+    # 6. Precedence: available_potassium (only direct bioavailable measurement; preserve elemental potassium in additional_parameters)
     if "available_potassium" in latest_by_param:
         m = latest_by_param["available_potassium"]
         profile.available_potassium = _make_lab_obs(
@@ -801,7 +822,7 @@ def _fuse_confirmed_laboratory_measurements(
     if profile.cation_exchange_capacity and "isric_cec" not in profile.additional_parameters:
         profile.additional_parameters["isric_cec"] = profile.cation_exchange_capacity
 
-    # 8. Preserve micronutrients, heavy metals, and secondary parameters in additional_parameters
+    # 8. Preserve micronutrients, heavy metals, organic matter, elemental P/K, and secondary parameters in additional_parameters
     for key, m in latest_by_param.items():
         if key not in ("soil_ph", "organic_carbon", "available_nitrogen", "available_phosphorus", "available_potassium"):
             param_meta = CANONICAL_SOIL_PARAMETERS.get(key, {})
@@ -997,12 +1018,18 @@ async def evaluate_farm_advisory(
             ctx_dict["soil_ph"] = _val("soil_ph")
         if "organic_carbon" in latest_meas:
             ctx_dict["soil_organic_carbon_pct"] = _val("organic_carbon")
+        elif "organic_matter" in latest_meas and _val("organic_matter") is not None:
+            ctx_dict["soil_organic_carbon_pct"] = round(_val("organic_matter") / 1.724, 2)
+
         if "electrical_conductivity" in latest_meas:
             ctx_dict["electrical_conductivity_ds_m"] = _val("electrical_conductivity")
+
         if "available_nitrogen" in latest_meas:
             ctx_dict["available_nitrogen_kg_ha"] = _val("available_nitrogen")
+
         if "available_phosphorus" in latest_meas:
             ctx_dict["available_phosphorus_kg_ha"] = _val("available_phosphorus")
+
         if "available_potassium" in latest_meas:
             ctx_dict["available_potassium_kg_ha"] = _val("available_potassium")
         if "total_nitrogen" in latest_meas:
@@ -1022,6 +1049,59 @@ async def evaluate_farm_advisory(
                 if getattr(profile.organic_carbon, "unit", "") == "g/kg" or soc_val > 10.0:
                     soc_val = round(soc_val / 10.0, 3)
                 ctx_dict["soil_organic_carbon_pct"] = soc_val
+
+    # Fuse confirmed water measurements if available
+    try:
+        from cropnet.services.api.app.models.water import WaterTestReportModel, WaterMeasurementModel
+
+        water_rows = (
+            db.query(WaterMeasurementModel)
+            .join(WaterTestReportModel, WaterMeasurementModel.report_id == WaterTestReportModel.id)
+            .filter(
+                WaterMeasurementModel.farm_id == str(farm_id),
+                WaterTestReportModel.review_status == "CONFIRMED",
+                WaterMeasurementModel.verification_status.in_(["FARMER_CONFIRMED", "FARMER_CORRECTED"]),
+            )
+            .order_by(WaterTestReportModel.confirmed_at.desc(), WaterMeasurementModel.created_at.desc())
+            .all()
+        )
+        if water_rows:
+            latest_w: Dict[str, Any] = {}
+            for w in water_rows:
+                if w.parameter_key not in latest_w:
+                    latest_w[w.parameter_key] = w
+
+            def _wval(k: str) -> Optional[float]:
+                m = latest_w.get(k)
+                if not m:
+                    return None
+                return m.farmer_corrected_value if m.farmer_corrected_value is not None else (
+                    m.normalized_value if m.normalized_value is not None else m.original_value
+                )
+
+            if ctx_dict.get("irrigation_water_ec_ds_m") is None and "electrical_conductivity" in latest_w:
+                ec_w = _wval("electrical_conductivity")
+                if ec_w is not None and 0.0 <= ec_w <= 25.0:
+                    ctx_dict["irrigation_water_ec_ds_m"] = ec_w
+                    ctx_dict["irrigation_water_salinity_tested"] = True
+            if ctx_dict.get("irrigation_water_boron_mg_l") is None and "boron" in latest_w:
+                b_w = _wval("boron")
+                if b_w is not None and 0.0 <= b_w <= 50.0:
+                    ctx_dict["irrigation_water_boron_mg_l"] = b_w
+            if ctx_dict.get("irrigation_water_sar") is None and "sar" in latest_w:
+                sar_w = _wval("sar")
+                if sar_w is not None and 0.0 <= sar_w <= 100.0:
+                    ctx_dict["irrigation_water_sar"] = sar_w
+            if ctx_dict.get("irrigation_water_rsc_meq_l") is None and "rsc" in latest_w:
+                rsc_w = _wval("rsc")
+                if rsc_w is not None and 0.0 <= rsc_w <= 50.0:
+                    ctx_dict["irrigation_water_rsc_meq_l"] = rsc_w
+            if ctx_dict.get("irrigation_water_ph") is None and "ph" in latest_w:
+                ph_w = _wval("ph")
+                if ph_w is not None and 3.0 <= ph_w <= 11.0:
+                    ctx_dict["irrigation_water_ph"] = ph_w
+    except Exception as exc:
+        logger.warning("Failed to fuse confirmed water measurements for farm %s: %s", farm_id, exc)
 
     context_input = FarmContextInput(**ctx_dict)
     decision_engine = DeterministicDecisionEngine()

@@ -470,7 +470,7 @@ def test_water_sources_lifecycle(client):
 # ===========================================================================
 
 def test_water_report_upload_confirm_and_isolation(client, isolated_water_db):
-    # 1. Upload sample water lab report
+    # 1. Upload opaque binary water lab report -> ZERO fabricated synthetic measurements
     fake_pdf = b"%PDF-1.4 test water laboratory report bytes"
     files = {"file": ("water_test_2026.pdf", fake_pdf, "application/pdf")}
     data = {
@@ -486,26 +486,28 @@ def test_water_report_upload_confirm_and_isolation(client, isolated_water_db):
     report = res.json()
     report_id = report["id"]
     assert report["review_status"] == "NEEDS_REVIEW"
-    assert len(report["measurements"]) >= 10
-    assert report["calculated_indices"]["sar_status"] == "AVAILABLE"
+    assert report["extraction_status"] == "MANUAL_ENTRY_REQUIRED"
+    assert report["measurements"] == []
 
-    # 2. Confirm report with a farmer correction
-    meas_id = report["measurements"][0]["id"]
+    # 2. Submit genuine manual laboratory measurements + confirm
     confirm_payload = {
         "laboratory_name": "District Water Testing Lab Pune (Verified)",
-        "corrections": [
-            {
-                "measurement_id": meas_id,
-                "farmer_corrected_value": 7.4,
-                "farmer_notes": "Corrected according to hardcopy certificate stamp."
-            }
-        ]
+        "manual_measurements": [
+            {"parameter_key": "ph", "original_value": 7.4, "original_unit": "pH"},
+            {"parameter_key": "electrical_conductivity", "original_value": 1.85, "original_unit": "dS/m"},
+            {"parameter_key": "calcium", "original_value": 4.2, "original_unit": "meq/L"},
+            {"parameter_key": "magnesium", "original_value": 2.8, "original_unit": "meq/L"},
+            {"parameter_key": "sodium", "original_value": 5.6, "original_unit": "meq/L"},
+            {"parameter_key": "boron", "original_value": 0.65, "original_unit": "mg/L"},
+        ],
     }
     res = client.post(f"/api/v1/farms/{TEST_FARM_ID}/water/reports/{report_id}/confirm", json=confirm_payload)
     assert res.status_code == 200
     conf = res.json()
     assert conf["success"] is True
     assert conf["review_status"] == "CONFIRMED"
+    assert conf["confirmed_measurements_count"] == 6
+    assert conf["calculated_indices"]["sar_status"] == "AVAILABLE"
 
     # 3. Check institutional water evaluation endpoint
     res = client.get(f"/api/v1/farms/{TEST_FARM_ID}/water/evaluation")
@@ -520,7 +522,7 @@ def test_water_report_upload_confirm_and_isolation(client, isolated_water_db):
     water_count = isolated_water_db.query(WaterMeasurementModel).filter(
         WaterMeasurementModel.farm_id == str(TEST_FARM_ID)
     ).count()
-    assert water_count > 0
+    assert water_count == 6
 
     soil_meas_with_water = isolated_water_db.query(SoilMeasurementModel).filter(
         SoilMeasurementModel.parameter_key.in_(["sar", "rsc", "electrical_conductivity"])

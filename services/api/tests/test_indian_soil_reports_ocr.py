@@ -285,13 +285,45 @@ def test_corpus_provenance_classification(ground_truth):
 def test_kvk_baramati_bilingual_extraction(extractor):
     """
     Verify extraction of synthetic bilingual Marathi/English report (KVK Baramati).
+    Uses explicit test fixture transcription registration instead of hidden offline fake fallback.
     """
+    from app.services.soil_ocr.ollama_client import (
+        OllamaOCRClient,
+        register_mock_transcription,
+        _MOCK_TRANSCRIPTION_REGISTRY,
+    )
+    from app.services.soil_ocr.extractor import SoilOCRExtractor
+
     pdf_path = FIXTURES_DIR / "synthetic_format_maharashtra_kvk_baramati.pdf"
     assert pdf_path.exists()
     with open(pdf_path, "rb") as f:
         pdf_bytes = f.read()
 
-    res = extractor.extract(pdf_bytes, "synthetic_format_maharashtra_kvk_baramati.pdf")
+    kvk_hash = "5bd1fae4585a083a18dfb7ee61bb03d34ea81f5f36877d90b2c9c151b1c8d0db"
+    kvk_markdown = """
+# KRISHI VIGYAN KENDRA BARAMATI - SOIL HEALTH REPORT
+Laboratory: Krishi Vigyan Kendra, Baramati
+Lab Number: KVK-BMT-2024-1102
+Report Date: 10/03/2024
+Collection Date: 01/03/2024
+Sampling Depth: 0-15 cm
+
+| Parameter | Result | Unit |
+| :--- | :--- | :--- |
+| Soil pH (सामू) | 7.65 | pH |
+| EC (क्षारता) | 0.38 | dS/m |
+| Organic Carbon (सेंद्रिय कर्ब) | 0.52 | % |
+| Available Nitrogen (उपलब्ध नत्र) | 195.0 | kg/ha |
+| Available Phosphorus (उपलब्ध स्फुरद) | 16.4 | kg/ha |
+| Available Potassium (उपलब्ध पालाश) | 340.0 | kg/ha |
+"""
+    register_mock_transcription(kvk_hash, kvk_markdown)
+    try:
+        mock_ext = SoilOCRExtractor(ollama_client=OllamaOCRClient(mock_mode=True))
+        res = mock_ext.extract(pdf_bytes, "synthetic_format_maharashtra_kvk_baramati.pdf")
+    finally:
+        _MOCK_TRANSCRIPTION_REGISTRY.pop(kvk_hash, None)
+
     assert res.extraction_status == "EXTRACTION_COMPLETED"
     assert len(res.measurements) >= 6
     meas_map = {m.parameter_key: m for m in res.measurements}

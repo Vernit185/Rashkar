@@ -22,7 +22,7 @@ from .models import (
 )
 from .parser import SoilReportParser
 from .safeguards import ExtractionSafeguards
-from .ollama_client import OllamaOCRClient
+from .ollama_client import OllamaOCRClient, OCRProviderUnavailableResponse
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +179,13 @@ class SoilOCRExtractor:
         for idx, p_img in enumerate(page_images):
             prep_bytes = self._prepare_image_bytes(p_img)
             ocr_content = self.ollama_client.transcribe_image(prep_bytes, mime_type="image/png")
+            if isinstance(ocr_content, OCRProviderUnavailableResponse) or getattr(ocr_content, "status", None) == "PROVIDER_UNAVAILABLE":
+                return SoilReportExtractionResult(
+                    document_type="scanned_pdf",
+                    extraction_status=ReportExtractionStatus.FAILED.value,
+                    warnings=[f"{getattr(ocr_content, 'status', 'PROVIDER_UNAVAILABLE')}: {getattr(ocr_content, 'reason', str(ocr_content))}"],
+                    overall_confidence=0.0,
+                )
             ocr_texts.append(ocr_content)
 
         composite_ocr_text = "\n\n".join(ocr_texts)
@@ -218,6 +225,13 @@ class SoilOCRExtractor:
         ocr_text = self.ollama_client.transcribe_image(
             prep_bytes, mime_type="image/jpeg" if doc_type == "image_jpeg" else "image/png"
         )
+        if isinstance(ocr_text, OCRProviderUnavailableResponse) or getattr(ocr_text, "status", None) == "PROVIDER_UNAVAILABLE":
+            return SoilReportExtractionResult(
+                document_type=doc_type,
+                extraction_status=ReportExtractionStatus.FAILED.value,
+                warnings=[f"{getattr(ocr_text, 'status', 'PROVIDER_UNAVAILABLE')}: {getattr(ocr_text, 'reason', str(ocr_text))}"],
+                overall_confidence=0.0,
+            )
 
         metadata, measurements = self.parser.parse(ocr_text)
 

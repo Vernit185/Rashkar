@@ -29,3 +29,17 @@ from .rashkar_profiles import (
     IncomeScenarioModel,
     SavedIncomePlanModel,
 )
+from ..rashkar.models import (
+    RashkarAdvisoryCatalogueModel,
+    RashkarAgronomicThresholdModel,
+    RashkarCanonicalCropModel,
+    RashkarCropCycleModel,
+    RashkarCropHeatLogModel,
+    RashkarCropStageModel,
+    RashkarFarmerResourceProfileModel,
+    RashkarIncomeOpportunityModel,
+    RashkarIncomeScenarioModel,
+    RashkarSavedIncomePlanModel,
+    RashkarWorkerHazardAuditLogModel,
+    RashkarYieldAssessmentLogModel,
+)

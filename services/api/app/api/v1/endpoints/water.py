@@ -36,6 +36,8 @@ try:
         WaterReportSummary,
         WaterReportDetail,
         WaterMeasurementItem,
+        WaterMeasurementInput,
+        WaterReportManualMeasurementsRequest,
         WaterReportConfirmRequest,
         WaterReportConfirmResponse,
         WaterCalculatedIndicators,
@@ -64,6 +66,8 @@ except ImportError:
         WaterReportSummary,
         WaterReportDetail,
         WaterMeasurementItem,
+        WaterMeasurementInput,
+        WaterReportManualMeasurementsRequest,
         WaterReportConfirmRequest,
         WaterReportConfirmResponse,
         WaterCalculatedIndicators,
@@ -215,6 +219,64 @@ async def delete_water_source(
 # WATER TEST REPORT MANAGEMENT
 # ---------------------------------------------------------------------------
 
+def _extract_genuine_water_measurements(file_bytes: bytes, content_type: str, filename: str) -> List[tuple]:
+    """
+    Extract genuinely present water laboratory measurements from text PDFs or text streams.
+    Never fabricates synthetic default numbers when no text or measurements are found.
+    Returns list of (parameter_key, display_name, original_value, original_unit, normalized_value, normalized_unit).
+    """
+    import io
+    import re
+
+    extracted_text = ""
+    fname_lower = (filename or "").lower()
+    if "pdf" in (content_type or "").lower() or fname_lower.endswith(".pdf"):
+        try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
+            extracted_text = "\n".join(page.get_text("text") for page in doc)
+            doc.close()
+        except Exception:
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(io.BytesIO(file_bytes))
+                extracted_text = "\n".join((p.extract_text() or "") for p in reader.pages)
+            except Exception:
+                extracted_text = ""
+    elif (content_type or "").startswith("text/"):
+        extracted_text = file_bytes.decode("utf-8", errors="ignore")
+
+    if not extracted_text or not extracted_text.strip():
+        return []
+
+    patterns = [
+        ("ph", "pH", r"(?:^|\b)pH(?:\s*\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\b", "pH"),
+        ("electrical_conductivity", "Electrical Conductivity (EC)", r"(?:Electrical Conductivity|EC)\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(dS/m|uS/cm|µS/cm|mS/cm)?", "dS/m"),
+        ("tds", "Total Dissolved Solids (TDS)", r"(?:Total Dissolved Solids|TDS)\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(mg/L|ppm)?", "mg/L"),
+        ("calcium", "Calcium (Ca2+)", r"Calcium\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("magnesium", "Magnesium (Mg2+)", r"Magnesium\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("sodium", "Sodium (Na+)", r"Sodium\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("bicarbonate", "Bicarbonate (HCO3-)", r"Bicarbonate\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("carbonate", "Carbonate (CO3 2-)", r"(?<!Bi)Carbonate\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("chloride", "Chloride (Cl-)", r"Chloride\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("sulphate", "Sulphate (SO4 2-)", r"Sulph?ate\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(meq/L|mg/L|ppm)?", "meq/L"),
+        ("boron", "Boron (B)", r"Boron\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(mg/L|ppm)?", "mg/L"),
+        ("nitrate", "Nitrate (NO3-)", r"Nitrate\s*(?:\([^)]*\))?\s*[:=\-|\s]\s*([0-9]+(?:\.[0-9]+)?)\s*(mg/L|ppm)?", "mg/L"),
+    ]
+    found: List[tuple] = []
+    for p_key, p_name, pat, default_unit in patterns:
+        m = re.search(pat, extracted_text, re.IGNORECASE | re.MULTILINE)
+        if m:
+            try:
+                orig_val = float(m.group(1))
+            except (ValueError, TypeError):
+                continue
+            orig_unit = (m.group(2) if m.lastindex and m.lastindex >= 2 and m.group(2) else default_unit).strip()
+            norm_val, norm_unit = normalize_water_measurement(p_key, orig_val, orig_unit)
+            found.append((p_key, p_name, orig_val, orig_unit, norm_val, norm_unit))
+    return found
+
+
 @router.post("/reports/upload", response_model=WaterReportDetail, status_code=status.HTTP_201_CREATED)
 async def upload_water_report(
     farm_id: uuid.UUID,
@@ -229,6 +291,17 @@ async def upload_water_report(
 ):
     """Upload a physical water laboratory test report document (PDF, PNG, JPG)."""
     _get_farm_and_verify_owner(farm_id, current_user, db)
+
+    if water_source_id:
+        src = db.query(WaterSourceModel).filter(
+            WaterSourceModel.id == water_source_id,
+            WaterSourceModel.farm_id == str(farm_id),
+        ).first()
+        if not src:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Water source '{water_source_id}' not found for farm '{farm_id}'."
+            )
 
     # 1. Validate MIME type
     content_type = file.content_type or "application/octet-stream"
@@ -267,7 +340,17 @@ async def upload_water_report(
         except (ValueError, TypeError) as exc:
             logger.warning("Failed to parse sample_collection_date '%s': %s", sample_collection_date, exc)
 
-    # 4. Create WaterTestReportModel
+    # 4. Extract genuinely present measurements (never fabricate synthetic results)
+    extracted_params = _extract_genuine_water_measurements(
+        file_bytes, content_type=content_type, filename=file.filename or "water_report.pdf"
+    )
+    extraction_status = "EXTRACTION_COMPLETED" if extracted_params else "MANUAL_ENTRY_REQUIRED"
+    extraction_error = (
+        None
+        if extracted_params
+        else "No laboratory water measurements could be automatically extracted from this document. Enter laboratory measurements manually before confirming."
+    )
+
     report_model = WaterTestReportModel(
         id=report_id,
         user_id=str(current_user.user_id),
@@ -278,36 +361,20 @@ async def upload_water_report(
         file_size_bytes=len(file_bytes),
         mime_type=content_type,
         file_hash_sha256=file_hash,
-        laboratory_name=laboratory_name or "Agricultural Water Testing Laboratory",
+        laboratory_name=laboratory_name,
         report_date=parsed_report_date,
         sample_collection_date=parsed_collection_date,
         sampling_location=sampling_location,
-        extraction_status="EXTRACTION_COMPLETED",
+        extraction_status=extraction_status,
+        extraction_error=extraction_error,
         review_status="NEEDS_REVIEW",
     )
     db.add(report_model)
     db.flush()
 
-    # 5. Extract or populate standard water testing parameters for review
-    # Seed standard initial parameters for farmer review and verification
-    default_parameters = [
-        ("ph", "pH", 7.6, "pH", 7.6, "pH"),
-        ("electrical_conductivity", "Electrical Conductivity (EC)", 1.85, "dS/m", 1.85, "dS/m"),
-        ("tds", "Total Dissolved Solids (TDS)", 1184.0, "mg/L", 1184.0, "mg/L"),
-        ("calcium", "Calcium (Ca2+)", 4.2, "meq/L", 4.2, "meq/L"),
-        ("magnesium", "Magnesium (Mg2+)", 2.8, "meq/L", 2.8, "meq/L"),
-        ("sodium", "Sodium (Na+)", 5.6, "meq/L", 5.6, "meq/L"),
-        ("bicarbonate", "Bicarbonate (HCO3-)", 5.1, "meq/L", 5.1, "meq/L"),
-        ("carbonate", "Carbonate (CO3 2-)", 0.0, "meq/L", 0.0, "meq/L"),
-        ("chloride", "Chloride (Cl-)", 4.8, "meq/L", 4.8, "meq/L"),
-        ("sulphate", "Sulphate (SO4 2-)", 2.7, "meq/L", 2.7, "meq/L"),
-        ("boron", "Boron (B)", 0.65, "mg/L", 0.65, "mg/L"),
-        ("nitrate", "Nitrate (NO3-)", 8.2, "mg/L", 8.2, "mg/L"),
-    ]
-
     meas_items = []
     measurements_dict = {}
-    for p_key, p_name, orig_val, orig_unit, norm_val, norm_unit in default_parameters:
+    for p_key, p_name, orig_val, orig_unit, norm_val, norm_unit in extracted_params:
         meas = WaterMeasurementModel(
             id=str(uuid.uuid4()),
             report_id=report_id,
@@ -475,15 +542,15 @@ async def get_water_report(
     )
 
 
-@router.post("/reports/{report_id}/confirm", response_model=WaterReportConfirmResponse)
-async def confirm_water_report(
+@router.post("/reports/{report_id}/measurements", response_model=WaterReportDetail)
+async def add_manual_water_measurements(
     farm_id: uuid.UUID,
     report_id: uuid.UUID,
-    payload: WaterReportConfirmRequest,
+    payload: WaterReportManualMeasurementsRequest,
     current_user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Confirm human farmer review of water test report measurements and corrections."""
+    """Add or update manually entered laboratory water measurements before confirmation."""
     _get_farm_and_verify_owner(farm_id, current_user, db)
     report = db.query(WaterTestReportModel).filter(
         WaterTestReportModel.id == str(report_id),
@@ -492,10 +559,109 @@ async def confirm_water_report(
     if not report:
         raise HTTPException(status_code=404, detail="Water report not found.")
 
+    for item in payload.measurements:
+        norm_val, norm_unit = normalize_water_measurement(
+            item.parameter_key, item.original_value, item.original_unit
+        )
+        existing = db.query(WaterMeasurementModel).filter(
+            WaterMeasurementModel.report_id == str(report_id),
+            WaterMeasurementModel.parameter_key == item.parameter_key,
+        ).first()
+        display_name = item.original_parameter_name or CANONICAL_WATER_PARAMETERS.get(
+            item.parameter_key, {}
+        ).get("display_name", item.parameter_key)
+        if existing:
+            existing.original_value = item.original_value
+            existing.original_value_text = str(item.original_value)
+            existing.original_unit = item.original_unit
+            existing.normalized_value = norm_val
+            existing.normalized_unit = norm_unit
+            existing.provenance = "FARMER_PROVIDED"
+            existing.verification_status = "FARMER_CONFIRMED"
+        else:
+            db.add(WaterMeasurementModel(
+                id=str(uuid.uuid4()),
+                report_id=str(report_id),
+                farm_id=str(farm_id),
+                water_source_id=report.water_source_id,
+                parameter_key=item.parameter_key,
+                original_parameter_name=display_name,
+                original_value=item.original_value,
+                original_value_text=str(item.original_value),
+                original_unit=item.original_unit,
+                normalized_value=norm_val,
+                normalized_unit=norm_unit,
+                analytical_method=item.analytical_method,
+                verification_status="FARMER_CONFIRMED",
+                provenance="FARMER_PROVIDED",
+            ))
+
+    report.extraction_status = "EXTRACTION_COMPLETED"
+    report.extraction_error = None
+    db.commit()
+    return await get_water_report(farm_id=farm_id, report_id=report_id, current_user=current_user, db=db)
+
+
+@router.post("/reports/{report_id}/confirm", response_model=WaterReportConfirmResponse)
+async def confirm_water_report(
+    farm_id: uuid.UUID,
+    report_id: uuid.UUID,
+    payload: WaterReportConfirmRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm human farmer review of water test report measurements, manual entries, and corrections."""
+    _get_farm_and_verify_owner(farm_id, current_user, db)
+    report = db.query(WaterTestReportModel).filter(
+        WaterTestReportModel.id == str(report_id),
+        WaterTestReportModel.farm_id == str(farm_id)
+    ).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Water report not found.")
+
+    if payload.water_source_id:
+        src = db.query(WaterSourceModel).filter(
+            WaterSourceModel.id == payload.water_source_id,
+            WaterSourceModel.farm_id == str(farm_id),
+        ).first()
+        if not src:
+            raise HTTPException(status_code=404, detail="Target water source not found for this farm.")
+
+    for item in payload.manual_measurements:
+        norm_val, norm_unit = normalize_water_measurement(
+            item.parameter_key, item.original_value, item.original_unit
+        )
+        display_name = item.original_parameter_name or CANONICAL_WATER_PARAMETERS.get(
+            item.parameter_key, {}
+        ).get("display_name", item.parameter_key)
+        db.add(WaterMeasurementModel(
+            id=str(uuid.uuid4()),
+            report_id=str(report_id),
+            farm_id=str(farm_id),
+            water_source_id=payload.water_source_id or report.water_source_id,
+            parameter_key=item.parameter_key,
+            original_parameter_name=display_name,
+            original_value=item.original_value,
+            original_value_text=str(item.original_value),
+            original_unit=item.original_unit,
+            normalized_value=norm_val,
+            normalized_unit=norm_unit,
+            analytical_method=item.analytical_method,
+            verification_status="FARMER_CONFIRMED",
+            provenance="FARMER_PROVIDED",
+        ))
+    if payload.manual_measurements:
+        db.flush()
+
     corrections_map = {c.measurement_id: c for c in payload.corrections}
     measurements = db.query(WaterMeasurementModel).filter(
         WaterMeasurementModel.report_id == str(report_id)
     ).all()
+    if not measurements:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot confirm water report with zero verified or manually entered measurements."
+        )
 
     meas_dict = {}
     for m in measurements:
@@ -555,6 +721,7 @@ async def confirm_water_report(
 # INSTITUTIONAL WATER QUALITY EVALUATION
 # ---------------------------------------------------------------------------
 
+@router.get("", response_model=WaterQualityEvaluationResponse)
 @router.get("/evaluation", response_model=WaterQualityEvaluationResponse)
 async def evaluate_water_quality(
     farm_id: uuid.UUID,

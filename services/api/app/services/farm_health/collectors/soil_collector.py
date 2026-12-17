@@ -199,6 +199,8 @@ class SoilCollector(BaseDomainCollector):
             soc_val = _val(latest_meas_by_param["organic_carbon"])
         elif "soc" in latest_meas_by_param:
             soc_val = _val(latest_meas_by_param["soc"])
+        elif "organic_matter" in latest_meas_by_param and _val(latest_meas_by_param["organic_matter"]) is not None:
+            soc_val = round(_val(latest_meas_by_param["organic_matter"]) / 1.724, 2)
         elif "organic_carbon" in spatial_params and spatial_params["organic_carbon"].value is not None:
             val = spatial_params["organic_carbon"].value
             # SoilGrids SOC unit conversion if in g/kg or >10%
@@ -219,7 +221,7 @@ class SoilCollector(BaseDomainCollector):
         elif "electrical_conductivity" in spatial_params and spatial_params["electrical_conductivity"].value is not None:
             ec_val = spatial_params["electrical_conductivity"].value
 
-        # 4. NPK
+        # 4. NPK (Strictly measured/spatial bioavailable values only; never derive from OC or raw ppm)
         if "available_nitrogen" in latest_meas_by_param:
             n_val = _val(latest_meas_by_param["available_nitrogen"])
         elif "available_nitrogen" in spatial_params and spatial_params["available_nitrogen"].value is not None:
@@ -330,7 +332,7 @@ class SoilCollector(BaseDomainCollector):
             provenance = "SPATIALLY_ESTIMATED_ISRIC"
             last_updated = spatial_profile.created_at
             data_age_days = compute_age_days(last_updated, now)
-            sample_depth = "0-30 cm"
+            sample_depth = getattr(spatial_profile, "depth_interval", None) or "0-30 cm"
             agronomic_notes.append("Derived from ISRIC SoilGrids 2.0 250m global digital soil mapping.")
 
             if data_age_days is not None and data_age_days > SPATIAL_STALE_THRESHOLD_DAYS:

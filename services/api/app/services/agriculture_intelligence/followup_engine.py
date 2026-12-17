@@ -38,8 +38,8 @@ class FollowUpQuestionEngine:
                 priority=1,
                 question_text_en="Which taluka or village is your farm located in?",
                 question_text_mr="आपले शेत कोणत्या तालुक्यात किंवा गावात आहे?",
-                question_type="choice",
-                options=["Baramati", "Indapur", "Maval", "Mulshi", "Other"],
+                question_type="text",
+                options=None,
                 agronomic_rationale="Regional agroecological screening requires geographic taluka location."
             ))
             questions.append(FollowUpQuestion(
@@ -64,10 +64,38 @@ class FollowUpQuestionEngine:
             ))
             return questions
 
+        # Missing Taluka in partially-specified context
+        if not (ctx.taluka and ctx.taluka.strip()) and "taluka" not in asked_params:
+            questions.append(FollowUpQuestion(
+                question_id="Q_LOCATION_TALUKA",
+                target_parameter="taluka",
+                priority=1,
+                question_text_en="Which taluka or village is your farm located in?",
+                question_text_mr="आपले शेत कोणत्या तालुक्यात किंवा गावात आहे?",
+                question_type="text",
+                options=None,
+                agronomic_rationale="Regional agroecological validation requires geographic taluka location."
+            ))
+            asked_params.add("taluka")
+
+        # Missing Target Season
+        if not (ctx.target_season and ctx.target_season.strip()) and "target_season" not in asked_params:
+            questions.append(FollowUpQuestion(
+                question_id="Q_TARGET_SEASON",
+                target_parameter="target_season",
+                priority=2,
+                question_text_en="Which cropping season are you planning for?",
+                question_text_mr="आपण कोणत्या हंगामासाठी नियोजन करत आहात?",
+                question_type="choice",
+                options=["Kharif (Monsoon)", "Rabi (Winter)", "Summer (Zaid)", "Annual (Horticulture)"],
+                agronomic_rationale="Crop feasibility depends on seasonal planting windows and temperature conditions."
+            ))
+            asked_params.add("target_season")
+
         # -------------------------------------------------------------
         # Priority 1: Physical Contradiction Resolutions
         # -------------------------------------------------------------
-        if val_res.contradictions:
+        if val_res.contradictions and ctx.subsoil_hardpan is None:
             for c in val_res.contradictions:
                 if "coarse sandy soil reported with" in c.lower() or "standing water" in c.lower():
                     if "subsoil_hardpan" not in asked_params:

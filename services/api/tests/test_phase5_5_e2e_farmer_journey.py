@@ -172,9 +172,14 @@ def test_complete_farmer_journey_e2e():
             if followups:
                 target_q = followups[0]
                 param_key = target_q["target_parameter"]
+                valid_answer = (
+                    target_q["options"][-1]
+                    if target_q.get("options")
+                    else "Deep (> 60 cm)"
+                )
                 fu_payload = {
                     "decision_id": decision_id,
-                    "answers": {param_key: "clay"}
+                    "answers": {param_key: valid_answer}
                 }
                 res_fu = client.post("/api/v1/agriculture/follow-up", json=fu_payload, headers=AUTH_HEADERS_USER1)
                 assert res_fu.status_code == 200

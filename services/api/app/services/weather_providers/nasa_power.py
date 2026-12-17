@@ -11,7 +11,10 @@ from cropnet.services.api.app.schemas.weather import (
     AgriculturalSeasonSummary,
     SeasonalClimateSummary
 )
-from cropnet.services.api.app.services.weather_providers.base import WeatherDataProvider
+from cropnet.services.api.app.services.weather_providers.base import (
+    WeatherDataProvider,
+    WeatherProviderUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +83,10 @@ class NASAPowerProvider(WeatherDataProvider):
             logger.warning("Failed to connect to NASA POWER API: %s", e)
 
         if not data or "properties" not in data or "parameter" not in data.get("properties", {}):
-            logger.info("Using calibrated regional climatological normals for (%s, %s)", latitude, longitude)
-            return self._generate_regional_climate_fixture(farm_id, latitude, longitude, now)
+            raise WeatherProviderUnavailableError(
+                "NASA POWER",
+                f"Unable to retrieve climatological normals for coordinates ({latitude}, {longitude}).",
+            )
 
         prop_params = data["properties"]["parameter"]
         precip_daily = prop_params.get("PRECTOTCORR", {}) # mm/day
@@ -217,66 +222,3 @@ class NASAPowerProvider(WeatherDataProvider):
                 description="High evaporative demand and intense temperature. Restrict to short-duration crops with secure irrigation."
             )
         ]
-
-    def _generate_regional_climate_fixture(
-        self,
-        farm_id: str,
-        lat: float,
-        lon: float,
-        now: datetime
-    ) -> SeasonalClimateSummary:
-        """
-        Calibrated climatological normals for Pune district pilot talukas.
-        Baramati / Indapur: ~500-550 mm semi-arid rain shadow.
-        Mulshi / Maval: ~1300-2200 mm Western Ghats heavy rainfall.
-        """
-        is_western_ghats = lon < 73.8 # Maval, Mulshi
-
-        if is_western_ghats:
-            annual_rain = 1680.0
-            monsoon_rain = 1520.0
-            monthly_rain_pattern = [2.0, 1.5, 4.0, 15.0, 35.0, 310.0, 560.0, 420.0, 230.0, 75.0, 22.0, 5.5]
-            temps = [21.5, 23.0, 26.5, 29.0, 29.5, 26.0, 24.0, 23.5, 24.5, 25.0, 23.0, 21.0]
-            stress_indicator = "High Rainfall Western Ghats: Ample Kharif Soil Moisture; Moderate Post-Monsoon Depletion"
-        else:
-            annual_rain = 535.0
-            monsoon_rain = 445.0
-            monthly_rain_pattern = [1.0, 0.8, 3.2, 12.0, 25.0, 105.0, 125.0, 110.0, 105.0, 38.0, 8.0, 2.0]
-            temps = [22.0, 24.5, 28.5, 31.0, 32.5, 28.5, 26.5, 26.0, 26.5, 27.0, 24.5, 22.0]
-            stress_indicator = "Semi-Arid Rain Shadow: Moderate Kharif Moisture; Severe Winter/Summer Water Deficit"
-
-        monthly_climate = []
-        for i, m_name in enumerate(self.MONTH_NAMES):
-            t_mean = temps[i]
-            monthly_climate.append(MonthlyClimatePoint(
-                month_num=i + 1,
-                month_name=m_name,
-                rainfall_mm=monthly_rain_pattern[i],
-                mean_temp_c=t_mean,
-                min_temp_c=round(t_mean - 6.5, 1),
-                max_temp_c=round(t_mean + 7.0, 1)
-            ))
-
-        ag_seasons = self._calculate_agricultural_seasons(monthly_climate, annual_rain)
-
-        return SeasonalClimateSummary(
-            farm_id=farm_id,
-            source="NASA POWER (Calibrated Regional Normals)",
-            data_type="historical_reanalysis",
-            period_description="30-year Meteorological Climatology (1991–2020)",
-            retrieval_time=now,
-            annual_rainfall_mm=annual_rain,
-            monsoon_rainfall_mm=monsoon_rain,
-            monsoon_share_percent=round((monsoon_rain / annual_rain) * 100.0, 1),
-            wet_season_months=["June", "July", "August", "September"],
-            dry_season_months=["November", "December", "January", "February", "March", "April"],
-            mean_temperature_c=round(sum(temps) / len(temps), 1),
-            min_temperature_c=round(min(temps) - 6.5, 1),
-            max_temperature_c=round(max(temps) + 7.0, 1),
-            temperature_range_c=round((max(temps) + 7.0) - (min(temps) - 6.5), 1),
-            rainfall_variability_index=1.45,
-            potential_water_stress_indicator=stress_indicator,
-            monthly_climate=monthly_climate,
-            agricultural_seasons=ag_seasons,
-            is_cached=False
-        )

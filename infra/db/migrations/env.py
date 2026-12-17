@@ -8,6 +8,12 @@ from alembic import context
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../..")))
 
 from cropnet.services.api.app.models.soil_and_farm import Base
+import cropnet.services.api.app.models.crops  # noqa: F401
+import cropnet.services.api.app.models.weather  # noqa: F401
+import cropnet.services.api.app.models.soil_reports  # noqa: F401
+import cropnet.services.api.app.models.water  # noqa: F401
+import cropnet.services.api.app.models.satellite  # noqa: F401
+import cropnet.services.api.app.models.government_schemes  # noqa: F401
 from cropnet.services.api.app.core.config import settings
 
 config = context.config

@@ -34,7 +34,7 @@ def test_evidence_gate_mappings_and_permissions():
     assert EvidenceGate.get_tier("mpkv_research_2023") == EvidenceTier.VERIFIED
     assert EvidenceGate.get_tier("icrisat_chickpea_2010") == EvidenceTier.VERIFIED
     assert EvidenceGate.get_tier("icar_nrcp_manage_2022") == EvidenceTier.VERIFIED
-    assert EvidenceGate.get_tier("mpkv_pop_2023") == EvidenceTier.VERIFIED
+    assert EvidenceGate.get_tier("mpkv_pop_2023") == EvidenceTier.CONDITIONALLY_SUPPORTED
     
     assert EvidenceGate.get_tier("icar_cicr_cotton_2022") == EvidenceTier.CONDITIONALLY_SUPPORTED
     assert EvidenceGate.get_tier("iisr_brochure_glance") == EvidenceTier.UNVERIFIED_BIBLIOGRAPHIC
@@ -42,7 +42,7 @@ def test_evidence_gate_mappings_and_permissions():
 
     # Hard disqualification permission
     assert EvidenceGate.can_enforce_hard_disqualification(EvidenceTier.VERIFIED) is True
-    assert EvidenceGate.can_enforce_hard_disqualification(EvidenceTier.CONDITIONALLY_SUPPORTED) is True
+    assert EvidenceGate.can_enforce_hard_disqualification(EvidenceTier.CONDITIONALLY_SUPPORTED) is False
     assert EvidenceGate.can_enforce_hard_disqualification(EvidenceTier.UNVERIFIED_BIBLIOGRAPHIC) is False
     assert EvidenceGate.can_enforce_hard_disqualification(EvidenceTier.UNSUPPORTED) is False
 
@@ -125,7 +125,7 @@ def test_pomegranate_daily_water_table_indexing():
     assert dwt["bahar"] == "mrig_bahar"
     assert dwt["tree_age_years"] == 4
     assert dwt["annual_water_mm"] is None # Preserved as NULL
-    assert "28.3 to 34.2 L/tree/day" in dwt["october_range_liters_day"]
+    assert "24.0 to 27.0 L/tree/day" in dwt["october_range_liters_day"]
 
 
 def test_pomegranate_bahar_selection_under_summer_water_scarcity():
@@ -234,7 +234,7 @@ def test_regional_screening_vs_validation_pilot_talukas():
     res_bar = engine.evaluate_farm(ctx_bar)
     cot_bar = next(o for o in res_bar.crop_outcomes if o.crop_id == "cotton")
     assert cot_bar.decision_state == DecisionState.REGIONAL_SCREENING_ONLY
-    assert any("macro-zonal agroecological baseline" in w for w in cot_bar.uncertainty_notes)
+    assert any("Regional screening baseline for Baramati" in w for w in cot_bar.uncertainty_notes)
 
     # Maval (Western Ghats Transition)
     ctx_mav = FarmContextInput(taluka="Maval", target_crops=["chickpea"])

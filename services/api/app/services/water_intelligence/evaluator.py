@@ -61,26 +61,31 @@ def normalize_water_measurement(
             return round(original_value, 1), "mg/L"
         return original_value, original_unit
 
-    # 3. Ionic parameters with equivalent weights
-    eq_wt = param_info.get("equivalent_weight")
-    if eq_wt is not None:
-        # If already in meq/L
-        if unit_clean in ("meq/l", "meq/liter", "me/l", "meql"):
-            return round(original_value, 3), "meq/L"
-        # If in mg/L or ppm, convert to meq/L = (mg/L) / eq_wt
-        elif unit_clean in ("mg/l", "ppm", "mg/liter"):
-            converted = original_value / eq_wt
-            return round(converted, 3), "meq/L"
-
-    # 4. pH, Boron, Nitrate, Trace Elements (IS 11624:2019 Table 6)
+    # 3. pH, Boron, Nitrate, and Trace Elements MUST be evaluated BEFORE equivalent_weight ionic conversion
+    #    so mg/L standards (IS 11624:2019 Table 6) are NEVER converted into meq/L!
     if parameter_key == "ph":
         return round(original_value, 2), "pH"
+
     if parameter_key in (
         "boron", "nitrate", "fluoride", "iron", "zinc",
         "copper", "manganese", "arsenic", "lead", "cadmium", "chromium", "nickel"
-    ):
-        if unit_clean in ("mg/l", "ppm"):
+    ) or (param_info.get("standard_unit", "").lower() == "mg/l"):
+        if unit_clean in ("mg/l", "ppm", "parts per million", "mg/liter"):
             return round(original_value, 3), "mg/L"
+        elif unit_clean in ("ug/l", "µg/l", "ppb"):
+            return round(original_value / 1000.0, 4), "mg/L"
+        elif unit_clean in ("meq/l", "meq/liter", "me/l", "meql") and param_info.get("equivalent_weight") is not None:
+            return round(original_value * float(param_info["equivalent_weight"]), 3), "mg/L"
+        return round(original_value, 3), original_unit
+
+    # 4. Major Cations & Anions with equivalent weights (converted to meq/L)
+    eq_wt = param_info.get("equivalent_weight")
+    if eq_wt is not None:
+        if unit_clean in ("meq/l", "meq/liter", "me/l", "meql"):
+            return round(original_value, 3), "meq/L"
+        elif unit_clean in ("mg/l", "ppm", "mg/liter"):
+            converted = original_value / eq_wt
+            return round(converted, 3), "meq/L"
 
     return original_value, original_unit
 

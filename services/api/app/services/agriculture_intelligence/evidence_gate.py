@@ -15,13 +15,13 @@ from cropnet.services.api.app.schemas.agriculture_intelligence import (
 
 # Canonical mapping of registered Supabase source IDs to evidence tiers
 SOURCE_TIER_MAPPING: Dict[str, EvidenceTier] = {
-    # Tier 1: Verified Authoritative Literature
+    # Tier 1: Verified Authoritative Literature (directly verified in repository)
     "mpkv_research_2023": EvidenceTier.VERIFIED,
-    "mpkv_pop_2023": EvidenceTier.VERIFIED,
     "icrisat_chickpea_2010": EvidenceTier.VERIFIED,
     "icar_nrcp_manage_2022": EvidenceTier.VERIFIED,
     
-    # Tier 2: Conditionally Supported Institutional Bulletins
+    # Tier 2: Conditionally Supported Institutional Bulletins / Pending Full Compendium
+    "mpkv_pop_2023": EvidenceTier.CONDITIONALLY_SUPPORTED,
     "icar_cicr_cotton_2022": EvidenceTier.CONDITIONALLY_SUPPORTED,
     "icar_iiwbr_wheat_2022": EvidenceTier.CONDITIONALLY_SUPPORTED,
     "icar_iisr_soybean_2022": EvidenceTier.CONDITIONALLY_SUPPORTED,
@@ -44,21 +44,37 @@ class EvidenceGate:
     """
 
     @staticmethod
-    def get_tier(source_id: Optional[str]) -> EvidenceTier:
-        """Resolve evidence tier for a given source ID."""
+    def get_tier(source_id: Optional[str], evidence_status: Optional[str] = None) -> EvidenceTier:
+        """
+        Resolve canonical evidence tier for a source ID.
+        Never promotes unverified or derived claims to Tier 1 VERIFIED status.
+        """
         if not source_id:
             return EvidenceTier.UNSUPPORTED
-        return SOURCE_TIER_MAPPING.get(source_id, EvidenceTier.UNSUPPORTED)
+        tier = SOURCE_TIER_MAPPING.get(source_id, EvidenceTier.UNSUPPORTED)
+        if evidence_status:
+            status_norm = evidence_status.strip().lower()
+            if status_norm in ("unverified", "unverified_bibliographic", "superseded_by_2022_manual", "unsupported"):
+                if tier == EvidenceTier.VERIFIED:
+                    return EvidenceTier.CONDITIONALLY_SUPPORTED
+                return EvidenceTier.UNVERIFIED_BIBLIOGRAPHIC if tier == EvidenceTier.CONDITIONALLY_SUPPORTED else tier
+            if status_norm in ("requires_pop_compendium", "derived", "regional_screening", "requires_regional_validation"):
+                if tier == EvidenceTier.VERIFIED:
+                    # Module-level status clarifies derived/screening rather than verified hard claim
+                    return EvidenceTier.CONDITIONALLY_SUPPORTED
+        return tier
 
     @staticmethod
     def can_enforce_hard_disqualification(tier: EvidenceTier, enforcement_level: Optional[EnforcementLevel] = None) -> bool:
         """
-        Only VERIFIED and CONDITIONALLY_SUPPORTED evidence under explicit
-        VERIFIED_HARD_CONSTRAINT enforcement level can enforce hard agronomic disqualifications.
+        Only VERIFIED Tier 1 agricultural references (under explicit VERIFIED_HARD_CONSTRAINT
+        enforcement level when supplied) may independently authorize hard agronomic exclusions.
         """
+        if tier != EvidenceTier.VERIFIED:
+            return False
         if enforcement_level is not None:
-            return enforcement_level == EnforcementLevel.VERIFIED_HARD_CONSTRAINT and tier in (EvidenceTier.VERIFIED, EvidenceTier.CONDITIONALLY_SUPPORTED)
-        return tier in (EvidenceTier.VERIFIED, EvidenceTier.CONDITIONALLY_SUPPORTED)
+            return enforcement_level == EnforcementLevel.VERIFIED_HARD_CONSTRAINT
+        return True
 
     @staticmethod
     def can_prescribe_numerical_dosages(tier: EvidenceTier) -> bool:

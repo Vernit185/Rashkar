@@ -6,7 +6,12 @@ from cropnet.services.api.app.main import app
 from cropnet.services.api.app.services.crop_doctor import inference
 
 
-@pytest.mark.asyncio
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
 async def test_slow_diagnosis_does_not_block_other_browser_requests(monkeypatch):
     state = {'done': False}
 
