@@ -129,6 +129,7 @@ class Settings(BaseSettings):
     LOCAL_RASTER_CACHE_DIR: str = "./data_cache/rasters"
     ENABLE_ECONOMIC_RANKING: bool = False
     ENABLE_YIELD_PREDICTION: bool = False
+    DEPLOYMENT_USAGE_MODE: str = "non_commercial_advisory"  # non_commercial_advisory | commercial
 
     # Local LLM Runtime (Ollama / Qwen3:8B)
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"

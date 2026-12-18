@@ -1,0 +1,606 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ExternalLink,
+  FileSearch,
+  Globe,
+  Loader2,
+  ShieldAlert,
+  ShieldCheck,
+  Upload,
+  XCircle,
+} from "lucide-react";
+import { PageHeader } from "@/components/page-header";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { evidenceActivationApi } from "@/lib/api/client";
+import type {
+  ActivationCandidate,
+  ActivationReadinessReport,
+  DocumentPreviewResponse,
+  IngestedSourceDocument,
+  OfficialEvidenceSource,
+} from "@/lib/api/types";
+
+export default function AdminEvidenceReviewPage() {
+  const [sources, setSources] = useState<OfficialEvidenceSource[]>([]);
+  const [documents, setDocuments] = useState<IngestedSourceDocument[]>([]);
+  const [candidates, setCandidates] = useState<ActivationCandidate[]>([]);
+  const [readiness, setReadiness] = useState<ActivationReadinessReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  // Filters for candidate review
+  const [cropFilter, setCropFilter] = useState("");
+  const [institutionFilter, setInstitutionFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [districtFilter, setDistrictFilter] = useState("");
+  const [zoneFilter, setZoneFilter] = useState("");
+  const [seasonFilter, setSeasonFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("pending_review");
+
+  // Preview & review state
+  const [previewDoc, setPreviewDoc] = useState<DocumentPreviewResponse | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
+  const [reviewZones, setReviewZones] = useState<Record<string, string>>({});
+  const [reviewTiers, setReviewTiers] = useState<Record<string, "tier_1" | "tier_2" | "tier_3">>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const [srcs, docs, cands, ready] = await Promise.all([
+        evidenceActivationApi.listSources(),
+        evidenceActivationApi.listDocuments(),
+        evidenceActivationApi.listCandidates({
+          crop: cropFilter || undefined,
+          institution: institutionFilter || undefined,
+          source_key: sourceFilter || undefined,
+          district: districtFilter || undefined,
+          zone_code: zoneFilter || undefined,
+          season: seasonFilter || undefined,
+          review_status: statusFilter || undefined,
+        }),
+        evidenceActivationApi.getReadiness(),
+      ]);
+      setSources(srcs);
+      setDocuments(docs);
+      setCandidates(cands);
+      setReadiness(ready);
+    } catch (err: any) {
+      setError(err?.message || "Admin access is required to view or manage evidence activation.");
+    } finally {
+      setLoading(false);
+    }
+  }, [cropFilter, institutionFilter, sourceFilter, districtFilter, zoneFilter, seasonFilter, statusFilter]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleIngestUrl = async (sourceKey: string) => {
+    try {
+      setBusyId(sourceKey);
+      setError(null);
+      setActionMsg(null);
+      const res = await evidenceActivationApi.ingestSourceUrl(sourceKey);
+      setActionMsg(
+        `Source '${sourceKey}': ${res.status} (${res.candidates_extracted ?? 0} candidate facts extracted; pending human review).`
+      );
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || `URL ingestion failed for ${sourceKey}.`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenPreview = async (documentId: string, pageRef?: string) => {
+    try {
+      setLoadingPreview(true);
+      const pageMatch = pageRef ? pageRef.match(/Page\s+(\d+)/i) : null;
+      const pageNum = pageMatch ? Number(pageMatch[1]) : undefined;
+      const res = await evidenceActivationApi.previewDocument(documentId, pageNum);
+      setPreviewDoc(res);
+    } catch (err: any) {
+      setPreviewDoc({
+        document_id: documentId,
+        document_title: "Unavailable",
+        publisher_institution: "",
+        licence_status: "unknown",
+        preview_available: false,
+        unavailable_reason: err?.message || "Document preview unavailable.",
+        page_count: 0,
+        pages: [],
+      });
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleReviewAction = async (
+    candidateId: string,
+    action: "approve" | "reject" | "request_correction"
+  ) => {
+    const reason = (reviewReasons[candidateId] || "").trim();
+    if (!reason) {
+      setError("Enter a reviewer reason before approving, rejecting, or requesting correction.");
+      return;
+    }
+    try {
+      setBusyId(candidateId);
+      setError(null);
+      setActionMsg(null);
+      const res = await evidenceActivationApi.reviewCandidate(candidateId, {
+        action,
+        reason,
+        evidence_tier: reviewTiers[candidateId],
+        reviewed_zone_code: reviewZones[candidateId] || undefined,
+      });
+      setActionMsg(`Candidate ${candidateId}: status updated to '${res.review_status}'.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || `Review action '${action}' blocked.`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-7">
+      <PageHeader
+        eyebrow="Restricted Admin Workspace"
+        title="Agronomic Evidence Activation & Review"
+        description="Official university & ICAR source governance, page-level PDF/OCR verification, source licensing gates, and Phase 4 eligibility completeness."
+        backHref="/advisory"
+      />
+
+      {error && (
+        <div className="rounded-xl bg-red-50 p-4 text-xs text-red-900 border border-red-200 flex items-start gap-3">
+          <AlertCircle size={17} className="shrink-0 text-red-600 mt-0.5" />
+          <p>{error}</p>
+        </div>
+      )}
+
+      {actionMsg && (
+        <div className="rounded-xl bg-[#eef7ee] p-4 text-xs text-forest border border-leaf/30 flex items-start gap-3">
+          <CheckCircle2 size={17} className="shrink-0 text-leaf mt-0.5" />
+          <p>{actionMsg}</p>
+        </div>
+      )}
+
+      <Tabs defaultValue="candidates" className="space-y-6">
+        <TabsList>
+          <TabsTrigger value="candidates">Candidate Review & Preview ({candidates.length})</TabsTrigger>
+          <TabsTrigger value="sources">Official Sources ({sources.length})</TabsTrigger>
+          <TabsTrigger value="readiness">Crop & Zone Readiness</TabsTrigger>
+        </TabsList>
+
+        {/* ── TAB 1: CANDIDATE EVIDENCE REVIEW + DOCUMENT PREVIEW ── */}
+        <TabsContent value="candidates" className="space-y-5">
+          <Card className="border-line">
+            <CardContent className="p-4 grid gap-3 sm:grid-cols-4">
+              <Input
+                placeholder="Filter Crop (e.g. soybean)"
+                value={cropFilter}
+                onChange={(e) => setCropFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <Input
+                placeholder="Filter Institution (e.g. ICAR, MPKV)"
+                value={institutionFilter}
+                onChange={(e) => setInstitutionFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <Input
+                placeholder="Filter District (e.g. Akola)"
+                value={districtFilter}
+                onChange={(e) => setDistrictFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <Input
+                placeholder="Filter ACZ (e.g. AR, SC)"
+                value={zoneFilter}
+                onChange={(e) => setZoneFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <Input
+                placeholder="Filter Source Key"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <Input
+                placeholder="Filter Season (e.g. kharif)"
+                value={seasonFilter}
+                onChange={(e) => setSeasonFilter(e.target.value)}
+                className="text-xs h-9"
+              />
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-9 rounded-md border border-line bg-white px-3 text-xs"
+              >
+                <option value="">All Review Statuses</option>
+                <option value="pending_review">pending_review</option>
+                <option value="extracted">extracted (correction requested)</option>
+                <option value="approved">approved</option>
+                <option value="rejected">rejected</option>
+              </select>
+              <Button variant="outline" size="sm" onClick={loadAll} className="h-9 text-xs">
+                Apply Filters
+              </Button>
+            </CardContent>
+          </Card>
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-7 space-y-4">
+              {loading ? (
+                <div className="flex items-center gap-2 text-xs text-muted p-4">
+                  <Loader2 size={15} className="animate-spin" /> Loading evidence candidates...
+                </div>
+              ) : candidates.length === 0 ? (
+                <Card className="border-line">
+                  <CardContent className="p-6 text-xs text-muted">
+                    No candidate facts match the selected filters.
+                  </CardContent>
+                </Card>
+              ) : (
+                candidates.map((cand) => (
+                  <Card key={cand.id} className="border-line">
+                    <CardContent className="p-5 space-y-3">
+                      <div className="flex items-start justify-between gap-2 border-b border-line pb-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-extrabold text-ink">
+                              {cand.canonical_crop_code || cand.crop_name_raw || "Unresolved Crop"}
+                            </span>
+                            {cand.candidate_fact_type && (
+                              <Badge variant="outline" className="text-[10px]">{cand.candidate_fact_type}</Badge>
+                            )}
+                            <Badge className="text-[10px] bg-slate-100 text-slate-800 border-0">
+                              {cand.review_status}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] text-muted mt-0.5">
+                            {cand.document_title} · <strong>{cand.page_or_table_ref}</strong> · {cand.extraction_method}
+                          </p>
+                        </div>
+                        <Badge
+                          variant={cand.licence_status === "verified_reusable" ? "default" : "outline"}
+                          className="text-[10px]"
+                        >
+                          Licence: {cand.licence_status}
+                        </Badge>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                        <div>
+                          <span className="text-muted block">Value / Unit</span>
+                          <strong className="text-ink">
+                            {cand.extracted_value_raw || cand.variety || "—"} {cand.extracted_unit || ""}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-muted block">Geography Scope</span>
+                          <strong className="text-ink">
+                            {cand.agro_climatic_zone_code || cand.district_applicability || cand.geography_original || "Unverified"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-muted block">Tier & Temporal</span>
+                          <strong className="text-ink">
+                            {cand.evidence_tier} · {cand.temporal_status}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {(cand.ambiguous_crop_flag || cand.missing_unit_flag || cand.uncertain_geography_flag || (cand.conflict_flags && cand.conflict_flags.length > 0)) && (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 space-y-0.5">
+                          {cand.ambiguous_crop_flag && <p>• Ambiguous or unresolved crop identity</p>}
+                          {cand.missing_unit_flag && <p>• Missing explicit numeric unit</p>}
+                          {cand.uncertain_geography_flag && <p>• Uncertain geographic applicability</p>}
+                          {cand.conflict_flags?.map((cf, i) => (
+                            <p key={i}>• Conflict: {cf}</p>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="rounded-lg bg-canvas border border-line p-3 text-xs text-ink/85">
+                        <span className="block text-[10px] font-bold uppercase text-muted mb-1">Supporting Passage</span>
+                        {cand.supporting_passage}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenPreview(cand.document_id, cand.page_or_table_ref)}
+                          className="text-xs h-8 gap-1.5"
+                        >
+                          <FileSearch size={13} /> Preview Page
+                        </Button>
+                        {cand.source_url && (
+                          <a
+                            href={cand.source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-forest font-semibold hover:underline"
+                          >
+                            Official URL <ExternalLink size={12} />
+                          </a>
+                        )}
+                      </div>
+
+                      {cand.review_status !== "approved" && (
+                        <div className="pt-2 border-t border-line/70 space-y-2">
+                          <div className="grid gap-2 sm:grid-cols-3">
+                            <Input
+                              placeholder="Reviewer reason (required)"
+                              value={reviewReasons[cand.id] ?? ""}
+                              onChange={(e) => setReviewReasons((p) => ({ ...p, [cand.id]: e.target.value }))}
+                              className="text-xs h-8 sm:col-span-2"
+                            />
+                            <select
+                              value={reviewTiers[cand.id] || (cand.evidence_tier as any) || "tier_2"}
+                              onChange={(e) =>
+                                setReviewTiers((p) => ({ ...p, [cand.id]: e.target.value as any }))
+                              }
+                              className="h-8 rounded-md border border-line bg-white px-2 text-xs"
+                            >
+                              <option value="tier_1">tier_1 (Authoritative)</option>
+                              <option value="tier_2">tier_2 (Supplementary)</option>
+                              <option value="tier_3">tier_3 (Exploratory)</option>
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap gap-2 items-center">
+                            <Input
+                              placeholder="Optional ACZ override (e.g. AR)"
+                              value={reviewZones[cand.id] ?? ""}
+                              onChange={(e) => setReviewZones((p) => ({ ...p, [cand.id]: e.target.value }))}
+                              className="text-xs h-8 w-48"
+                            />
+                            <Button
+                              size="sm"
+                              disabled={busyId === cand.id}
+                              onClick={() => handleReviewAction(cand.id, "approve")}
+                              className="bg-forest text-white text-xs h-8 gap-1"
+                            >
+                              <ShieldCheck size={13} /> Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyId === cand.id}
+                              onClick={() => handleReviewAction(cand.id, "request_correction")}
+                              className="text-xs h-8"
+                            >
+                              Request Correction
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              disabled={busyId === cand.id}
+                              onClick={() => handleReviewAction(cand.id, "reject")}
+                              className="text-xs h-8 gap-1"
+                            >
+                              <XCircle size={13} /> Reject
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </div>
+
+            {/* Side Document Page Preview */}
+            <div className="lg:col-span-5">
+              <Card className="border-line sticky top-6">
+                <CardContent className="p-5 space-y-3">
+                  <div className="flex items-center justify-between border-b border-line pb-2">
+                    <h3 className="text-sm font-extrabold text-ink">Source Document Page Preview</h3>
+                    {previewDoc?.source_url && (
+                      <a
+                        href={previewDoc.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] text-forest hover:underline flex items-center gap-1"
+                      >
+                        Official Source <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+
+                  {loadingPreview ? (
+                    <div className="flex items-center gap-2 text-xs text-muted py-6">
+                      <Loader2 size={14} className="animate-spin" /> Loading document page preview...
+                    </div>
+                  ) : !previewDoc ? (
+                    <p className="text-xs text-muted py-6">
+                      Select "Preview Page" on any extracted candidate to inspect the original PDF page or source URL text alongside the candidate.
+                    </p>
+                  ) : !previewDoc.preview_available ? (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                      <strong>Document Preview Unavailable:</strong> {previewDoc.unavailable_reason}
+                    </div>
+                  ) : (
+                    <div className="space-y-3 max-h-[600px] overflow-y-auto">
+                      <div className="text-[11px] text-muted">
+                        <strong>{previewDoc.document_title}</strong> ({previewDoc.publisher_institution}) · Licence:{" "}
+                        {previewDoc.licence_status}
+                      </div>
+                      {previewDoc.pages.map((pg) => (
+                        <div key={pg.page_number} className="rounded-lg border border-line bg-canvas p-3 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-muted">
+                            <span>Page {pg.page_number}</span>
+                            <span>{pg.extraction_mode || "native_text"}</span>
+                          </div>
+                          <pre className="whitespace-pre-wrap text-[11px] font-sans text-ink/90 leading-relaxed">
+                            {pg.text}
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        </TabsContent>
+
+        {/* ── TAB 2: OFFICIAL SOURCES & ALLOWLISTED INGESTION ── */}
+        <TabsContent value="sources" className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {sources.map((src) => (
+              <Card key={src.source_key} className="border-line">
+                <CardContent className="p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-ink">{src.source_name}</h3>
+                      <p className="text-xs text-muted">{src.publisher}</p>
+                    </div>
+                    <Badge
+                      variant={src.operational_licence_eligible ? "default" : "outline"}
+                      className="text-[10px]"
+                    >
+                      {src.licence_status}
+                    </Badge>
+                  </div>
+                  <div className="text-[11px] text-ink/80 space-y-1">
+                    <p><strong>Scope:</strong> {src.geographic_coverage}</p>
+                    <p><strong>Attribution:</strong> {src.attribution_requirement || "Required"}</p>
+                    <p><strong>Versions Ingested:</strong> {src.versions_count} · Status: {src.ingestion_status}</p>
+                    <p className="text-muted">{src.operational_licence_note}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      disabled={busyId === src.source_key}
+                      onClick={() => handleIngestUrl(src.source_key)}
+                      className="bg-forest text-white text-xs h-8 gap-1.5"
+                    >
+                      <Globe size={13} /> Ingest Official URL
+                    </Button>
+                    {src.source_url && (
+                      <a
+                        href={src.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-line px-3 h-8 text-xs font-semibold text-ink hover:bg-canvas"
+                      >
+                        Open URL <ExternalLink size={12} />
+                      </a>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          {documents.length > 0 && (
+            <Card className="border-line">
+              <CardContent className="p-5 space-y-2">
+                <h3 className="text-sm font-extrabold text-ink">Ingested Source Documents ({documents.length})</h3>
+                <div className="space-y-2 text-xs">
+                  {documents.map((doc) => (
+                    <div key={doc.id} className="flex items-center justify-between border-b border-line/60 pb-2">
+                      <div>
+                        <strong>{doc.document_title}</strong> ({doc.page_count} pp., OCR: {doc.ocr_pages_count}) · SHA256:{" "}
+                        {doc.content_sha256.slice(0, 12)}...
+                      </div>
+                      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => handleOpenPreview(doc.id)}>
+                        Preview
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        {/* ── TAB 3: CROP & GEOGRAPHY PHASE 4 READINESS ── */}
+        <TabsContent value="readiness" className="space-y-5">
+          {readiness && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Card className="border-line">
+                  <CardContent className="p-4">
+                    <span className="text-[10px] font-bold uppercase text-muted">Canonical Crops</span>
+                    <div className="text-2xl font-extrabold text-ink">{readiness.total_canonical_crops}</div>
+                  </CardContent>
+                </Card>
+                <Card className="border-green-200 bg-[#f7fbf7]">
+                  <CardContent className="p-4">
+                    <span className="text-[10px] font-bold uppercase text-forest">Passing Phase 4 Gate</span>
+                    <div className="text-2xl font-extrabold text-forest">{readiness.crops_passing_phase4_gate}</div>
+                  </CardContent>
+                </Card>
+                <Card className="border-amber-200 bg-amber-50/40">
+                  <CardContent className="p-4">
+                    <span className="text-[10px] font-bold uppercase text-amber-900">Insufficient Evidence</span>
+                    <div className="text-2xl font-extrabold text-amber-900">
+                      {readiness.crops_with_insufficient_evidence}
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              <Card className="border-line">
+                <CardContent className="p-5 space-y-3">
+                  <h3 className="text-sm font-extrabold text-ink">Priority Crop Cohort Status</h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {readiness.priority_cohort.map((item) => (
+                      <div key={item.canonical_crop_code} className="rounded-xl border border-line p-3 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <strong className="text-ink">{item.english_name}</strong>
+                          <Badge className={item.passes_phase4_gate ? "bg-leaf text-white border-0 text-[10px]" : "bg-amber-100 text-amber-900 border-0 text-[10px]"}>
+                            {item.passes_phase4_gate ? "Phase 4 Ready" : "Insufficient"}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-muted">
+                          Approved: {item.approved_active_facts_count} · Pending: {item.pending_candidates_count} · Archived: {item.archived_or_stale_count}
+                        </p>
+                        {item.missing_dimensions.length > 0 && (
+                          <p className="text-[10px] text-amber-800">Missing: {item.missing_dimensions.join(", ")}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+
+              {readiness.licensing_blockers.length > 0 && (
+                <Card className="border-amber-200 bg-amber-50/40">
+                  <CardContent className="p-5 space-y-2">
+                    <h3 className="text-sm font-extrabold text-amber-900 flex items-center gap-1.5">
+                      <ShieldAlert size={16} /> Sources Blocked Pending Licence / Permission Verification
+                    </h3>
+                    <ul className="text-xs text-amber-900 space-y-1">
+                      {readiness.licensing_blockers.map((b) => (
+                        <li key={b.source_key}>
+                          <strong>{b.source_name}</strong> ({b.licence_status}) — {b.source_url}
+                        </li>
+                      ))}
+                    </ul>
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          )}
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

@@ -16,6 +16,7 @@ from cropnet.services.api.app.api.v1.endpoints import (
     data_foundation,
     crop_knowledge,
     recommendations,
+    evidence_activation,
 )
 
 api_router = APIRouter()
@@ -26,6 +27,7 @@ api_router.include_router(spatial.router, prefix="/spatial", tags=["Spatial Inte
 api_router.include_router(data_foundation.router, prefix="/data-foundation", tags=["Agricultural Data Foundation"])
 api_router.include_router(crop_knowledge.router, prefix="/crop-knowledge", tags=["Unified Crop Knowledge Base"])
 api_router.include_router(recommendations.router, prefix="/recommendations", tags=["Deterministic Crop Recommendation Engine"])
+api_router.include_router(evidence_activation.router, prefix="/evidence-activation", tags=["Agronomic Evidence Activation Admin"])
 api_router.include_router(rashkar_shared.router, prefix="/farms", tags=["Farms Shared Profile"])
 api_router.include_router(farm_health.router)
 api_router.include_router(soil.router, prefix="/soil", tags=["Soil Intelligence"])

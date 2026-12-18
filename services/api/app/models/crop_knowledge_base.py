@@ -49,6 +49,8 @@ class CropKnowledgeFactModel(Base):
     soil_conditions_note = Column(Text, nullable=True)
     valid_from = Column(Date, nullable=True)
     valid_to = Column(Date, nullable=True)
+    applicable_year = Column(Integer, nullable=True)
+    temporal_status = Column(String(48), nullable=False, default="current")  # current | archived_2025 | historical_unconfirmed
 
     # Evidence tier & field-level review lifecycle
     evidence_tier = Column(String(32), nullable=False, default="tier_2", index=True)
@@ -146,6 +148,8 @@ class CropVarietyModel(Base):
     page_or_table_ref = Column(String(150), nullable=True)
     valid_from = Column(Date, nullable=True)
     valid_to = Column(Date, nullable=True)
+    applicable_year = Column(Integer, nullable=True)
+    temporal_status = Column(String(48), nullable=False, default="current")  # current | archived_2025 | historical_unconfirmed
     evidence_tier = Column(String(32), nullable=False, default="tier_2")
     review_status = Column(String(32), nullable=False, default="pending_review", index=True)
     reviewed_by = Column(String(120), nullable=True)

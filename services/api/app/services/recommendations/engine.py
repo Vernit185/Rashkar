@@ -1808,6 +1808,14 @@ def _run_deterministic_engine(
         if (f.valid_to is not None and f.valid_to < today) or (f.valid_from is not None and f.valid_from > today):
             stale_by_crop[f.canonical_crop_code] = stale_by_crop.get(f.canonical_crop_code, 0) + 1
             continue
+        temp_st = getattr(f, "temporal_status", "current") or "current"
+        app_yr = getattr(f, "applicable_year", None)
+        if temp_st == "historical_unconfirmed":
+            stale_by_crop[f.canonical_crop_code] = stale_by_crop.get(f.canonical_crop_code, 0) + 1
+            continue
+        if temp_st == "archived_2025" and today.year > (app_yr or 2025):
+            stale_by_crop[f.canonical_crop_code] = stale_by_crop.get(f.canonical_crop_code, 0) + 1
+            continue
         active_facts.append(f)
 
     active_cycles = [
@@ -2139,6 +2147,8 @@ def _run_deterministic_engine(
                 "season_code": f.season_code,
                 "valid_from": f.valid_from.isoformat() if f.valid_from else None,
                 "valid_to": f.valid_to.isoformat() if f.valid_to else None,
+                "applicable_year": getattr(f, "applicable_year", None),
+                "temporal_status": getattr(f, "temporal_status", "current") or "current",
                 "evidence_tier": f.evidence_tier,
                 "is_hard_constraint": f.is_hard_constraint,
                 "review_status": f.review_status,
@@ -2417,6 +2427,8 @@ def replay_recommendation_run(
                 season_code=f.get("season_code"),
                 valid_from=date.fromisoformat(f["valid_from"]) if f.get("valid_from") else None,
                 valid_to=date.fromisoformat(f["valid_to"]) if f.get("valid_to") else None,
+                applicable_year=f.get("applicable_year"),
+                temporal_status=f.get("temporal_status", "current"),
                 evidence_tier=f["evidence_tier"],
                 is_hard_constraint=bool(f.get("is_hard_constraint")),
                 review_status=f["review_status"],

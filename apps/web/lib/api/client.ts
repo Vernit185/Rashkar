@@ -48,6 +48,12 @@ import type {
   RecommendationEvaluateRequest,
   RecommendationHistoryItem,
   RecommendationRunResponse,
+  ActivationCandidate,
+  ActivationReadinessReport,
+  ActivationReviewPayload,
+  DocumentPreviewResponse,
+  IngestedSourceDocument,
+  OfficialEvidenceSource,
 } from "./types";
 
 export const API_BASE_URL =
@@ -520,5 +526,86 @@ export const recommendationsApi = {
   getFarmCoverage: (farmId: string, seasonCode?: string) => {
     const qs = seasonCode ? `?season_code=${encodeURIComponent(seasonCode)}` : "";
     return apiFetch<Record<string, any>>(`/api/v1/recommendations/farms/${farmId}/coverage${qs}`);
+  },
+};
+
+export const evidenceActivationApi = {
+  listSources: () => apiFetch<OfficialEvidenceSource[]>("/api/v1/evidence-activation/sources"),
+  seedOfficialSources: () =>
+    apiFetch<{ created: number }>("/api/v1/evidence-activation/sources/seed-official", {
+      method: "POST",
+    }),
+  updateSourceLicence: (
+    sourceKey: string,
+    payload: { licence_status: string; permitted_usage?: string; reason: string }
+  ) =>
+    apiFetch<Record<string, any>>(
+      `/api/v1/evidence-activation/sources/${encodeURIComponent(sourceKey)}/licence`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  ingestSourceUrl: (
+    sourceKey: string,
+    payload?: { version_label?: string; publication_date?: string; edition?: string }
+  ) =>
+    apiFetch<Record<string, any>>(
+      `/api/v1/evidence-activation/sources/${encodeURIComponent(sourceKey)}/ingest-url`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+  uploadPublication: (sourceKey: string, formData: FormData) =>
+    apiUpload<Record<string, any>>(
+      `/api/v1/evidence-activation/sources/${encodeURIComponent(sourceKey)}/upload`,
+      formData
+    ),
+  listDocuments: (sourceKey?: string) => {
+    const qs = sourceKey ? `?source_key=${encodeURIComponent(sourceKey)}` : "";
+    return apiFetch<IngestedSourceDocument[]>(`/api/v1/evidence-activation/documents${qs}`);
+  },
+  previewDocument: (documentId: string, pageNumber?: number) => {
+    const qs = pageNumber != null ? `?page_number=${pageNumber}` : "";
+    return apiFetch<DocumentPreviewResponse>(
+      `/api/v1/evidence-activation/documents/${encodeURIComponent(documentId)}/preview${qs}`
+    );
+  },
+  listCandidates: (filters?: {
+    crop?: string;
+    institution?: string;
+    source_key?: string;
+    district?: string;
+    zone_code?: string;
+    season?: string;
+    review_status?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.crop) params.set("crop", filters.crop);
+    if (filters?.institution) params.set("institution", filters.institution);
+    if (filters?.source_key) params.set("source_key", filters.source_key);
+    if (filters?.district) params.set("district", filters.district);
+    if (filters?.zone_code) params.set("zone_code", filters.zone_code);
+    if (filters?.season) params.set("season", filters.season);
+    if (filters?.review_status) params.set("review_status", filters.review_status);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ActivationCandidate[]>(`/api/v1/evidence-activation/candidates${qs}`);
+  },
+  reviewCandidate: (candidateId: string, payload: ActivationReviewPayload) =>
+    apiFetch<Record<string, any>>(
+      `/api/v1/evidence-activation/candidates/${encodeURIComponent(candidateId)}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  getReadiness: (opts?: { zone_code?: string; district?: string; target_year?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.zone_code) params.set("zone_code", opts.zone_code);
+    if (opts?.district) params.set("district", opts.district);
+    if (opts?.target_year != null) params.set("target_year", String(opts.target_year));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ActivationReadinessReport>(`/api/v1/evidence-activation/readiness${qs}`);
   },
 };

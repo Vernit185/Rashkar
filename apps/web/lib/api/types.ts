@@ -1325,3 +1325,162 @@ export interface RecommendationHistoryItem {
   insufficient_evidence_count: number;
   top_crops: string[];
 }
+
+// ── Phase 5A Agronomic Evidence Activation Admin ─────────────────────────────
+
+export interface OfficialEvidenceSource {
+  id: string;
+  source_key: string;
+  source_name: string;
+  publisher: string;
+  source_category: string;
+  institution_type: string;
+  source_url?: string | null;
+  source_type?: string | null;
+  publication_year?: number | null;
+  geographic_coverage: string;
+  temporal_resolution?: string | null;
+  spatial_resolution?: string | null;
+  licence_name: string;
+  licence_status: string;
+  access_status: string;
+  permitted_usage?: string | null;
+  attribution_requirement?: string | null;
+  redistribution_allowed: boolean;
+  ingestion_status: string;
+  operational_licence_eligible: boolean;
+  operational_licence_note: string;
+  versions_count: number;
+  notes?: string | null;
+}
+
+export interface IngestedSourceDocument {
+  id: string;
+  dataset_version_id: string;
+  source_key: string;
+  source_url?: string | null;
+  licence_status: string;
+  document_title: string;
+  publisher_institution: string;
+  filename: string;
+  mime_type: string;
+  content_sha256: string;
+  page_count: number;
+  ocr_pages_count: number;
+  fetch_status?: string | null;
+  created_at: string;
+}
+
+export interface DocumentPreviewResponse {
+  document_id: string;
+  document_title: string;
+  publisher_institution: string;
+  source_key?: string | null;
+  source_url?: string | null;
+  licence_status: string;
+  preview_available: boolean;
+  unavailable_reason?: string | null;
+  page_count: number;
+  ocr_pages_count?: number;
+  pages: Array<{
+    page_number: number;
+    text: string;
+    extraction_mode?: string;
+    ocr_status?: string;
+  }>;
+}
+
+export interface ActivationCandidate {
+  id: string;
+  document_id: string;
+  document_title: string;
+  publisher_institution: string;
+  source_key: string;
+  source_url?: string | null;
+  licence_status: string;
+  licence_name: string;
+  attribution_requirement?: string | null;
+  review_status: string;
+  candidate_fact_type?: string | null;
+  crop_name_raw?: string | null;
+  canonical_crop_code?: string | null;
+  ambiguous_crop_flag: boolean;
+  variety?: string | null;
+  extracted_value_raw?: string | null;
+  extracted_value_normalized?: string | null;
+  extracted_unit?: string | null;
+  missing_unit_flag: boolean;
+  evidence_tier: string;
+  temporal_status: string;
+  applicable_year?: number | null;
+  agro_climatic_zone_raw?: string | null;
+  agro_climatic_zone_code?: string | null;
+  zone_mapping_status: string;
+  geography_original?: string | null;
+  district_applicability?: string | null;
+  vidarbha_districts?: string[] | null;
+  uncertain_geography_flag: boolean;
+  season?: string | null;
+  sowing_window?: string | null;
+  page_or_table_ref: string;
+  supporting_passage: string;
+  extraction_method: string;
+  conflict_flags?: string[] | null;
+  promoted_fact_id?: string | null;
+  promoted_variety_id?: string | null;
+  promoted_rotation_id?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_notes?: string | null;
+  audit_trail: Array<{
+    previous_status?: string | null;
+    new_status: string;
+    actor_id: string;
+    actor_email?: string | null;
+    comment?: string | null;
+    created_at: string;
+  }>;
+}
+
+export interface ActivationReviewPayload {
+  action: "approve" | "reject" | "request_correction";
+  reason: string;
+  evidence_tier?: "tier_1" | "tier_2" | "tier_3";
+  is_hard_constraint?: boolean;
+  reviewed_canonical_crop_code?: string;
+  reviewed_zone_code?: string;
+  reviewed_district_applicability?: string;
+  reviewed_value_normalized?: string;
+  reviewed_unit?: string;
+  reviewed_temporal_status?: "current_confirmed" | "archived_2025" | "historical_unconfirmed";
+}
+
+export interface ActivationCropReadinessItem {
+  canonical_crop_code: string;
+  english_name: string;
+  category: string;
+  is_priority_cohort: boolean;
+  catalogue_status: string;
+  passes_phase4_gate: boolean;
+  approved_active_facts_count: number;
+  pending_candidates_count: number;
+  archived_or_stale_count: number;
+  covered_dimensions: string[];
+  missing_dimensions: string[];
+}
+
+export interface ActivationReadinessReport {
+  filters: { zone_code?: string | null; district?: string | null; target_year: number };
+  total_canonical_crops: number;
+  crops_passing_phase4_gate: number;
+  crops_with_insufficient_evidence: number;
+  priority_cohort: ActivationCropReadinessItem[];
+  all_crops: ActivationCropReadinessItem[];
+  licensing_blockers: Array<{
+    source_key: string;
+    source_name: string;
+    licence_status: string;
+    source_url?: string | null;
+  }>;
+  vidarbha_districts_supported: string[];
+}
