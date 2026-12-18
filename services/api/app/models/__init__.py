@@ -35,6 +35,7 @@ from .crop_knowledge_base import (
     CropVarietyModel,
     CropRotationIntercroppingModel,
 )
+from .recommendations import RecommendationRunModel
 from .soil_reports import SoilTestReportModel, SoilMeasurementModel
 from .water import WaterSourceModel, WaterTestReportModel, WaterMeasurementModel
 from .satellite import SatelliteVegetationObservationModel

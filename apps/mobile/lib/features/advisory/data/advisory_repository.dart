@@ -100,4 +100,53 @@ class AdvisoryRepository {
           AgriculturalExplanationResponse.fromJson(json as Map<String, dynamic>),
     );
   }
+
+  /// Phase 4: Execute deterministic agronomic crop recommendation engine for an owned farm.
+  Future<RecommendationRunResponse> evaluateRecommendations({
+    String? farmId,
+    String? manualSeasonCode,
+    List<String>? targetCrops,
+    String? parentRunId,
+    Map<String, dynamic>? farmerInputs,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final body = <String, dynamic>{
+      if (farmId != null) 'farm_id': farmId,
+      if (manualSeasonCode != null) 'manual_season_code': manualSeasonCode,
+      if (targetCrops != null && targetCrops.isNotEmpty) 'target_crops': targetCrops,
+      if (parentRunId != null) 'parent_run_id': parentRunId,
+      if (farmerInputs != null && farmerInputs.isNotEmpty) 'farmer_inputs': farmerInputs,
+    };
+    final path = farmId != null
+        ? ApiConstants.recommendationsEvaluateFarm(farmId)
+        : ApiConstants.recommendationsEvaluate;
+    return _client.post<RecommendationRunResponse>(
+      path,
+      body: body,
+      timeout: timeout,
+      fromJson: (json) => RecommendationRunResponse.fromJson(json as Map<String, dynamic>),
+    );
+  }
+
+  Future<RecommendationRunResponse> getRecommendationRun(
+    String runId, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    return _client.get<RecommendationRunResponse>(
+      ApiConstants.recommendationRun(runId),
+      timeout: timeout,
+      fromJson: (json) => RecommendationRunResponse.fromJson(json as Map<String, dynamic>),
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getFarmRecommendationHistory(
+    String farmId, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    return _client.get<List<Map<String, dynamic>>>(
+      ApiConstants.recommendationFarmHistory(farmId),
+      timeout: timeout,
+      fromJson: (json) => (json as List<dynamic>).cast<Map<String, dynamic>>(),
+    );
+  }
 }

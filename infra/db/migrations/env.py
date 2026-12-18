@@ -11,6 +11,7 @@ from cropnet.services.api.app.models.soil_and_farm import Base
 import cropnet.services.api.app.models.geospatial  # noqa: F401
 import cropnet.services.api.app.models.data_foundation  # noqa: F401
 import cropnet.services.api.app.models.crop_knowledge_base  # noqa: F401
+import cropnet.services.api.app.models.recommendations  # noqa: F401
 import cropnet.services.api.app.models.crops  # noqa: F401
 import cropnet.services.api.app.models.weather  # noqa: F401
 import cropnet.services.api.app.models.soil_reports  # noqa: F401

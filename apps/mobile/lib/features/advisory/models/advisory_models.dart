@@ -982,3 +982,224 @@ class AgriculturalExplanationResponse {
     };
   }
 }
+
+/// Phase 4 Deterministic Crop Recommendation Engine models.
+class RecommendationCriterionEvaluation {
+  final String criterionKey;
+  final String? subParameter;
+  final String status;
+  final dynamic observedValue;
+  final String? observedUnit;
+  final String observedOrigin;
+  final String? thresholdOrRange;
+  final String? sourceId;
+  final String? evidenceTier;
+  final bool isHardConstraint;
+  final String? geographicApplicability;
+  final String explanation;
+  final String? mitigation;
+
+  const RecommendationCriterionEvaluation({
+    required this.criterionKey,
+    this.subParameter,
+    required this.status,
+    this.observedValue,
+    this.observedUnit,
+    this.observedOrigin = 'unknown',
+    this.thresholdOrRange,
+    this.sourceId,
+    this.evidenceTier,
+    this.isHardConstraint = false,
+    this.geographicApplicability,
+    required this.explanation,
+    this.mitigation,
+  });
+
+  factory RecommendationCriterionEvaluation.fromJson(Map<String, dynamic> json) {
+    return RecommendationCriterionEvaluation(
+      criterionKey: json['criterion_key'] as String? ?? '',
+      subParameter: json['sub_parameter'] as String?,
+      status: json['status'] as String? ?? 'unknown',
+      observedValue: json['observed_value'],
+      observedUnit: json['observed_unit'] as String?,
+      observedOrigin: json['observed_origin'] as String? ?? 'unknown',
+      thresholdOrRange: json['threshold_or_range'] as String?,
+      sourceId: json['source_id'] as String?,
+      evidenceTier: json['evidence_tier'] as String?,
+      isHardConstraint: json['is_hard_constraint'] as bool? ?? false,
+      geographicApplicability: json['geographic_applicability'] as String?,
+      explanation: json['explanation'] as String? ?? '',
+      mitigation: json['mitigation'] as String?,
+    );
+  }
+}
+
+class RecommendationRequiredFarmerInput {
+  final String fieldKey;
+  final String label;
+  final String fieldType;
+  final List<String>? allowedValues;
+  final String? unit;
+  final String reason;
+  final List<String> affectedCrops;
+
+  const RecommendationRequiredFarmerInput({
+    required this.fieldKey,
+    required this.label,
+    required this.fieldType,
+    this.allowedValues,
+    this.unit,
+    required this.reason,
+    this.affectedCrops = const [],
+  });
+
+  factory RecommendationRequiredFarmerInput.fromJson(Map<String, dynamic> json) {
+    return RecommendationRequiredFarmerInput(
+      fieldKey: json['field_key'] as String? ?? '',
+      label: json['label'] as String? ?? '',
+      fieldType: json['field_type'] as String? ?? 'string',
+      allowedValues: (json['allowed_values'] as List<dynamic>?)?.map((e) => e.toString()).toList(),
+      unit: json['unit'] as String?,
+      reason: json['reason'] as String? ?? '',
+      affectedCrops: (json['affected_crops'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [],
+    );
+  }
+}
+
+class RecommendationCandidate {
+  final String canonicalCropCode;
+  final String englishName;
+  final String scientificName;
+  final String? marathiName;
+  final String category;
+  final String cycleType;
+  final int? rank;
+  final String suitabilityState;
+  final String confidenceLevel;
+  final String confidenceExplanation;
+  final List<RecommendationCriterionEvaluation> criteria;
+  final List<String> hardConstraintViolations;
+  final List<String> mitigationRequirements;
+  final List<String> missingFarmerInputs;
+  final List<String> missingInstitutionalKnowledge;
+  final String explanation;
+
+  const RecommendationCandidate({
+    required this.canonicalCropCode,
+    required this.englishName,
+    required this.scientificName,
+    this.marathiName,
+    required this.category,
+    required this.cycleType,
+    this.rank,
+    required this.suitabilityState,
+    required this.confidenceLevel,
+    required this.confidenceExplanation,
+    this.criteria = const [],
+    this.hardConstraintViolations = const [],
+    this.mitigationRequirements = const [],
+    this.missingFarmerInputs = const [],
+    this.missingInstitutionalKnowledge = const [],
+    required this.explanation,
+  });
+
+  factory RecommendationCandidate.fromJson(Map<String, dynamic> json) {
+    final conf = (json['evidence_confidence'] as Map<String, dynamic>?) ?? {};
+    return RecommendationCandidate(
+      canonicalCropCode: json['canonical_crop_code'] as String? ?? '',
+      englishName: json['english_name'] as String? ?? '',
+      scientificName: json['scientific_name'] as String? ?? '',
+      marathiName: json['marathi_name'] as String?,
+      category: json['category'] as String? ?? '',
+      cycleType: json['cycle_type'] as String? ?? 'annual_seasonal',
+      rank: (json['rank'] as num?)?.toInt(),
+      suitabilityState: json['suitability_state'] as String? ?? 'insufficient_evidence',
+      confidenceLevel: conf['level'] as String? ?? 'insufficient',
+      confidenceExplanation: conf['explanation'] as String? ?? '',
+      criteria: (json['criteria'] as List<dynamic>?)
+              ?.map((e) => RecommendationCriterionEvaluation.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      hardConstraintViolations: (json['hard_constraint_violations'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+      mitigationRequirements: (json['mitigation_requirements'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+      missingFarmerInputs: (json['missing_farmer_inputs'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+      missingInstitutionalKnowledge: (json['missing_institutional_knowledge'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+      explanation: json['explanation'] as String? ?? '',
+    );
+  }
+}
+
+class RecommendationRunResponse {
+  final String runId;
+  final String? parentRunId;
+  final String? farmId;
+  final String engineVersion;
+  final String knowledgeSnapshotVersion;
+  final String analysisDate;
+  final String? effectiveSeason;
+  final String seasonDerivationStatus;
+  final List<RecommendationCandidate> rankedRecommendations;
+  final List<RecommendationCandidate> hardExcludedCandidates;
+  final List<RecommendationCandidate> insufficientEvidenceCandidates;
+  final List<RecommendationRequiredFarmerInput> requiredFarmerInputs;
+  final String governanceNotice;
+
+  const RecommendationRunResponse({
+    required this.runId,
+    this.parentRunId,
+    this.farmId,
+    required this.engineVersion,
+    required this.knowledgeSnapshotVersion,
+    required this.analysisDate,
+    this.effectiveSeason,
+    required this.seasonDerivationStatus,
+    this.rankedRecommendations = const [],
+    this.hardExcludedCandidates = const [],
+    this.insufficientEvidenceCandidates = const [],
+    this.requiredFarmerInputs = const [],
+    this.governanceNotice = '',
+  });
+
+  factory RecommendationRunResponse.fromJson(Map<String, dynamic> json) {
+    final season = (json['season_context'] as Map<String, dynamic>?) ?? {};
+    return RecommendationRunResponse(
+      runId: json['run_id'] as String? ?? '',
+      parentRunId: json['parent_run_id'] as String?,
+      farmId: json['farm_id'] as String?,
+      engineVersion: json['engine_version'] as String? ?? '',
+      knowledgeSnapshotVersion: json['knowledge_snapshot_version'] as String? ?? '',
+      analysisDate: json['analysis_date'] as String? ?? '',
+      effectiveSeason: season['effective_season'] as String?,
+      seasonDerivationStatus: season['derivation_status'] as String? ?? 'unavailable',
+      rankedRecommendations: (json['ranked_recommendations'] as List<dynamic>?)
+              ?.map((e) => RecommendationCandidate.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      hardExcludedCandidates: (json['hard_excluded_candidates'] as List<dynamic>?)
+              ?.map((e) => RecommendationCandidate.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      insufficientEvidenceCandidates: (json['insufficient_evidence_candidates'] as List<dynamic>?)
+              ?.map((e) => RecommendationCandidate.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      requiredFarmerInputs: (json['required_farmer_inputs'] as List<dynamic>?)
+              ?.map((e) => RecommendationRequiredFarmerInput.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      governanceNotice: json['governance_notice'] as String? ?? '',
+    );
+  }
+}

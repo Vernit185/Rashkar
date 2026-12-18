@@ -45,6 +45,9 @@ import type {
   FarmEvaluationRequest,
   FarmEvaluationResponse,
   AgriculturalExplanationResponse,
+  RecommendationEvaluateRequest,
+  RecommendationHistoryItem,
+  RecommendationRunResponse,
 } from "./types";
 
 export const API_BASE_URL =
@@ -490,5 +493,32 @@ export const cropKnowledgeApi = {
     if (opts?.season_code) params.set("season_code", opts.season_code);
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<CropKnowledgeCoverageReport>(`/api/v1/crop-knowledge/coverage${qs}`);
+  },
+};
+
+export const recommendationsApi = {
+  evaluate: (payload: RecommendationEvaluateRequest) =>
+    apiFetch<RecommendationRunResponse>("/api/v1/recommendations/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  evaluateFarm: (farmId: string, payload?: RecommendationEvaluateRequest) =>
+    apiFetch<RecommendationRunResponse>(`/api/v1/recommendations/farms/${farmId}/evaluate`, {
+      method: "POST",
+      body: JSON.stringify(payload || { farm_id: farmId }),
+    }),
+  getRun: (runId: string) =>
+    apiFetch<RecommendationRunResponse>(`/api/v1/recommendations/runs/${runId}`),
+  replayRun: (runId: string) =>
+    apiFetch<{ run_id: string; deterministic_match: boolean }>(
+      `/api/v1/recommendations/runs/${runId}/replay`
+    ),
+  getFarmHistory: (farmId: string, limit = 20) =>
+    apiFetch<RecommendationHistoryItem[]>(
+      `/api/v1/recommendations/farms/${farmId}/history?limit=${limit}`
+    ),
+  getFarmCoverage: (farmId: string, seasonCode?: string) => {
+    const qs = seasonCode ? `?season_code=${encodeURIComponent(seasonCode)}` : "";
+    return apiFetch<Record<string, any>>(`/api/v1/recommendations/farms/${farmId}/coverage${qs}`);
   },
 };

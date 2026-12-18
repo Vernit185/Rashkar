@@ -64,6 +64,16 @@ class ApiConstants {
   static const String cropKnowledgeCoverage = '$apiV1Prefix/crop-knowledge/coverage';
   static String cropKnowledgeProfile(String cropRef) => '$apiV1Prefix/crop-knowledge/crops/$cropRef';
 
+  // --- Phase 4 Deterministic Crop Recommendation Engine Endpoints ---
+  static const String recommendationsEvaluate = '$apiV1Prefix/recommendations/evaluate';
+  static String recommendationsEvaluateFarm(String farmId) =>
+      '$apiV1Prefix/recommendations/farms/$farmId/evaluate';
+  static String recommendationRun(String runId) => '$apiV1Prefix/recommendations/runs/$runId';
+  static String recommendationFarmHistory(String farmId) =>
+      '$apiV1Prefix/recommendations/farms/$farmId/history';
+  static String recommendationFarmCoverage(String farmId) =>
+      '$apiV1Prefix/recommendations/farms/$farmId/coverage';
+
   // --- Weather Endpoints (nested under farms) ---
   static String farmWeatherCurrent(String farmId) => '$apiV1Prefix/farms/$farmId/weather/current';
   static String farmWeatherForecast(String farmId) => '$apiV1Prefix/farms/$farmId/weather/forecast';

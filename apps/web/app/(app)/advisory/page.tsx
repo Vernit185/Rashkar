@@ -23,12 +23,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useFarm } from "@/lib/farm-context";
-import { advisoryApi, cropsApi } from "@/lib/api/client";
+import { advisoryApi, cropKnowledgeApi, cropsApi, recommendationsApi } from "@/lib/api/client";
 import type {
   AgriculturalExplanationResponse,
+  CanonicalCropItem,
   CropCatalogSummary,
   FarmEvaluationResponse,
   MaharashtraSeasonCalendar,
+  Phase4CropRecommendationCandidate,
+  RecommendationHistoryItem,
+  RecommendationRunResponse,
 } from "@/lib/api/types";
 
 const DEFAULT_SEASONS = [
@@ -43,6 +47,7 @@ export default function AdvisoryPage() {
   const activeFarm = farms.find((f) => f.id === selectedFarmId) || selectedFarm || farms[0];
 
   const [catalogCrops, setCatalogCrops] = useState<CropCatalogSummary[]>([]);
+  const [canonicalCrops, setCanonicalCrops] = useState<CanonicalCropItem[]>([]);
   const [seasonOptions, setSeasonOptions] = useState(DEFAULT_SEASONS);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
 
@@ -50,8 +55,11 @@ export default function AdvisoryPage() {
   const [selectedCropIds, setSelectedCropIds] = useState<string[]>([]);
   const [language, setLanguage] = useState<"en" | "mr">("en");
 
-  // Advisory execution state
+  // Phase 4 Deterministic Engine + Phase 0 Advisory compatibility state
   const [evaluating, setEvaluating] = useState(false);
+  const [phase4Run, setPhase4Run] = useState<RecommendationRunResponse | null>(null);
+  const [historyItems, setHistoryItems] = useState<RecommendationHistoryItem[]>([]);
+  const [farmerInputValues, setFarmerInputValues] = useState<Record<string, any>>({});
   const [decision, setDecision] = useState<FarmEvaluationResponse | null>(null);
   const [explanation, setExplanation] = useState<AgriculturalExplanationResponse | null>(null);
   const [loadingExplanation, setLoadingExplanation] = useState(false);
@@ -66,17 +74,18 @@ export default function AdvisoryPage() {
     async function loadMeta() {
       try {
         setLoadingCatalog(true);
-        const [cropsRes, seasonsRes] = await Promise.allSettled([
+        const [canonRes, cropsRes, seasonsRes] = await Promise.allSettled([
+          cropKnowledgeApi.listCatalogue(),
           cropsApi.list(),
           cropsApi.seasons(),
         ]);
         if (!active) return;
 
+        if (canonRes.status === "fulfilled" && Array.isArray(canonRes.value)) {
+          setCanonicalCrops(canonRes.value);
+        }
         if (cropsRes.status === "fulfilled" && Array.isArray(cropsRes.value)) {
           setCatalogCrops(cropsRes.value);
-          if (cropsRes.value.length > 0 && selectedCropIds.length === 0) {
-            setSelectedCropIds(cropsRes.value.slice(0, 3).map((c) => c.id));
-          }
         }
         if (seasonsRes.status === "fulfilled" && Array.isArray(seasonsRes.value) && seasonsRes.value.length > 0) {
           const mapped = seasonsRes.value.map((s: MaharashtraSeasonCalendar) => ({
@@ -96,6 +105,14 @@ export default function AdvisoryPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!activeFarm?.id) return;
+    recommendationsApi
+      .getFarmHistory(activeFarm.id, 10)
+      .then((rows) => setHistoryItems(rows))
+      .catch(() => setHistoryItems([]));
+  }, [activeFarm?.id]);
+
   const toggleCrop = (cropId: string) => {
     setSelectedCropIds((prev) =>
       prev.includes(cropId)
@@ -104,7 +121,7 @@ export default function AdvisoryPage() {
     );
   };
 
-  const handleRunEvaluation = async () => {
+  const handleRunEvaluation = async (overrideFarmerInputs?: Record<string, any>, parentRunId?: string) => {
     if (!activeFarm) {
       setError("Please select or register a farm parcel first.");
       return;
@@ -116,18 +133,23 @@ export default function AdvisoryPage() {
       setExplanation(null);
       setFollowupAnswers({});
 
-      const resp = await advisoryApi.evaluateFarm({
-        farm_id: activeFarm.id,
-        taluka: activeFarm.taluka || undefined,
-        district: activeFarm.district || undefined,
-        target_crops: selectedCropIds.length > 0 ? selectedCropIds : undefined,
-        target_season: selectedSeason,
-        language,
-      });
+      const seasonParam = selectedSeason.toLowerCase();
+      const targetCropsParam = selectedCropIds.length > 0 ? selectedCropIds : undefined;
 
-      setDecision(resp);
+      const p4 = await recommendationsApi.evaluateFarm(activeFarm.id, {
+        farm_id: activeFarm.id,
+        manual_season_code: seasonParam,
+        target_crops: targetCropsParam,
+        parent_run_id: parentRunId,
+        farmer_inputs: overrideFarmerInputs,
+      });
+      setPhase4Run(p4);
+      recommendationsApi
+        .getFarmHistory(activeFarm.id, 10)
+        .then((rows) => setHistoryItems(rows))
+        .catch(() => {});
     } catch (err: any) {
-      setError(err?.message || "Agricultural feasibility evaluation failed.");
+      setError(err?.message || "Deterministic agronomic recommendation failed.");
     } finally {
       setEvaluating(false);
     }
@@ -390,13 +412,20 @@ export default function AdvisoryPage() {
               <div className="mt-3 flex items-center gap-2 text-xs text-muted">
                 <Loader2 size={14} className="animate-spin" /> Loading registered crops...
               </div>
-            ) : catalogCrops.length === 0 ? (
+            ) : canonicalCrops.length === 0 && catalogCrops.length === 0 ? (
               <p className="mt-3 text-xs text-amber-800">
-                Crop catalogue unavailable; evaluation will default to backend supported crops.
+                Crop catalogue unavailable; evaluation will default to backend canonical crops.
               </p>
             ) : (
               <div className="mt-3 flex flex-wrap gap-2">
-                {catalogCrops.map((crop) => {
+                {(canonicalCrops.length > 0
+                  ? canonicalCrops.map((c) => ({
+                      id: c.canonical_code,
+                      common_name: c.english_name,
+                      marathi_name: c.marathi_name,
+                    }))
+                  : catalogCrops
+                ).map((crop) => {
                   const isSelected = selectedCropIds.includes(crop.id);
                   return (
                     <button
@@ -423,7 +452,7 @@ export default function AdvisoryPage() {
 
           <div className="pt-2">
             <Button
-              onClick={handleRunEvaluation}
+              onClick={() => handleRunEvaluation()}
               disabled={evaluating || !activeFarm}
               className="bg-forest hover:bg-forest/90 w-full sm:w-auto px-6"
             >
@@ -433,13 +462,236 @@ export default function AdvisoryPage() {
                 </>
               ) : (
                 <>
-                  <Sparkles size={16} /> Run Agricultural Evaluation
+                  <Sparkles size={16} /> Run Deterministic Crop Engine
                 </>
               )}
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      {/* ── Phase 4 Deterministic Engine Results ── */}
+      {phase4Run && (
+        <div className="space-y-6 animate-in fade-in duration-300">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-xl font-extrabold text-ink">Deterministic Crop Recommendations</h2>
+                <Badge className="bg-[#edf5ed] text-forest border-0 text-[10px] font-bold">
+                  Run: {phase4Run.run_id}
+                </Badge>
+                <Badge variant="outline" className="text-[10px]">
+                  {phase4Run.engine_version}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted mt-0.5">
+                Season: {phase4Run.season_context.effective_season || "Unavailable"} ({phase4Run.season_context.derivation_status}) · Knowledge Snapshot: {phase4Run.knowledge_snapshot_version}
+              </p>
+              {Array.isArray(phase4Run.spatial_summary?.missing_spatial_dimensions) &&
+                phase4Run.spatial_summary.missing_spatial_dimensions.length > 0 && (
+                  <p className="text-[11px] text-amber-800 mt-1">
+                    Missing spatial coverage: {phase4Run.spatial_summary.missing_spatial_dimensions.join(", ")} (never inferred from coordinates).
+                  </p>
+                )}
+            </div>
+          </div>
+
+          {/* Eligible Ranked Candidates (Max 5, never padded) */}
+          {phase4Run.ranked_recommendations.length === 0 ? (
+            <Card className="border-amber-200 bg-amber-50/40">
+              <CardContent className="p-5 text-xs text-amber-900">
+                No crops currently meet the approved agronomic evidence gate (season + at least 2 of soil, climate, and water) for this farm context. Review withheld crops below or supply missing farmer inputs.
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {phase4Run.ranked_recommendations.map((cand: Phase4CropRecommendationCandidate) => (
+                <Card
+                  key={cand.canonical_crop_code}
+                  className={`border ${
+                    cand.suitability_state === "suitable"
+                      ? "border-green-300 bg-[#f8fcf8]"
+                      : "border-amber-200 bg-white"
+                  }`}
+                >
+                  <CardContent className="p-5 space-y-3">
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-line">
+                      <div>
+                        <h4 className="text-base font-extrabold text-ink">
+                          {cand.rank != null ? `#${cand.rank} ` : ""}
+                          {cand.english_name}
+                        </h4>
+                        <span className="text-[10px] text-muted italic">{cand.scientific_name} · {cand.cycle_type}</span>
+                      </div>
+                      <Badge className={cand.suitability_state === "suitable" ? "bg-leaf text-white border-0" : "bg-calm text-white border-0"}>
+                        {cand.suitability_state}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <Badge variant="outline" className="text-[10px]">
+                        Evidence Confidence: {cand.evidence_confidence.level}
+                      </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        Suitable Area: {cand.area_summary.suitable_area_percent}%
+                      </Badge>
+                    </div>
+
+                    <p className="text-xs text-ink/85">{cand.explanation}</p>
+
+                    {cand.criteria.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <span className="text-[10px] font-bold uppercase text-muted">Evaluated Criteria</span>
+                        <ul className="space-y-1 text-[11px]">
+                          {cand.criteria.slice(0, 6).map((cr, idx) => (
+                            <li key={idx} className="flex items-start justify-between gap-2">
+                              <span className="text-ink/80">{cr.criterion_key}{cr.sub_parameter ? ` (${cr.sub_parameter})` : ""}: {cr.explanation}</span>
+                              <Badge variant="outline" className="text-[9px] shrink-0">{cr.status}</Badge>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {cand.mitigation_requirements.length > 0 && (
+                      <div className="text-[11px] text-amber-900 bg-amber-50/70 rounded-lg p-2">
+                        <strong className="block text-[10px] uppercase">Mitigations / Pending Inputs</strong>
+                        <ul className="list-disc pl-4">
+                          {cand.mitigation_requirements.map((m, i) => (
+                            <li key={i}>{m}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {/* Progressive Farmer Inputs */}
+          {phase4Run.required_farmer_inputs.length > 0 && (
+            <Card className="border-line bg-canvas">
+              <CardContent className="p-5 space-y-4">
+                <h3 className="text-sm font-extrabold text-ink">Progressive Farmer Inputs Required</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {phase4Run.required_farmer_inputs.map((inp) => (
+                    <div key={inp.field_key} className="rounded-xl border border-line bg-white p-3 space-y-1.5">
+                      <label className="text-xs font-bold text-ink block">{inp.label}</label>
+                      <p className="text-[11px] text-muted">{inp.reason}</p>
+                      {inp.allowed_values && inp.allowed_values.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {inp.allowed_values.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setFarmerInputValues((prev) => ({ ...prev, [inp.field_key]: opt }))}
+                              className={`rounded-lg border px-2.5 py-1 text-xs ${
+                                String(farmerInputValues[inp.field_key] ?? "") === opt
+                                  ? "border-forest bg-forest text-white"
+                                  : "border-line bg-canvas text-ink"
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <Input
+                          type={inp.field_type === "number" ? "number" : "text"}
+                          value={farmerInputValues[inp.field_key] ?? ""}
+                          onChange={(e) => setFarmerInputValues((prev) => ({ ...prev, [inp.field_key]: e.target.value }))}
+                          placeholder={inp.unit ? `Value (${inp.unit})` : "Enter value"}
+                          className="text-xs h-8"
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <Button
+                  size="sm"
+                  disabled={evaluating || Object.keys(farmerInputValues).length === 0}
+                  onClick={() => handleRunEvaluation(farmerInputValues, phase4Run.run_id)}
+                  className="bg-forest text-white"
+                >
+                  Re-run With Provided Inputs
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Hard-Excluded Crops */}
+          {phase4Run.hard_excluded_candidates.length > 0 && (
+            <Card className="border-red-200 bg-red-50/30">
+              <CardContent className="p-5 space-y-2">
+                <h3 className="text-sm font-extrabold text-red-900">
+                  Excluded Candidates ({phase4Run.hard_excluded_candidates.length})
+                </h3>
+                <div className="grid gap-2 sm:grid-cols-2 text-xs">
+                  {phase4Run.hard_excluded_candidates.map((c) => (
+                    <div key={c.canonical_crop_code} className="rounded-lg border border-red-200 bg-white p-3">
+                      <strong className="text-red-900">{c.english_name}</strong>
+                      <p className="text-red-800 mt-0.5">{c.hard_constraint_violations.join("; ") || c.explanation}</p>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Separate Coverage / Insufficient Evidence Section */}
+          {phase4Run.insufficient_evidence_candidates.length > 0 && (
+            <Card className="border-line">
+              <CardContent className="p-5 space-y-2">
+                <h3 className="text-sm font-extrabold text-ink">
+                  Withheld — Insufficient Agronomic Evidence ({phase4Run.insufficient_evidence_candidates.length})
+                </h3>
+                <p className="text-xs text-muted">
+                  These crops lack approved Tier 1/2 evidence across season + at least 2 of soil, climate, and water for your geography and are intentionally withheld from suitability ranking.
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {phase4Run.insufficient_evidence_candidates.map((c) => (
+                    <Badge key={c.canonical_crop_code} variant="outline" className="text-[11px]">
+                      {c.english_name}
+                    </Badge>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          <div className="rounded-xl bg-[#fffbf5] border border-[#f5e6d0] p-4 text-xs text-soil">
+            <strong>Agronomic Governance Notice:</strong> {phase4Run.governance_notice}
+          </div>
+        </div>
+      )}
+
+      {/* ── Saved Recommendation History ── */}
+      {historyItems.length > 0 && (
+        <Card className="border-line">
+          <CardContent className="p-5 space-y-2">
+            <h3 className="text-sm font-extrabold text-ink">Saved Immutable Evaluation Runs</h3>
+            <div className="space-y-2">
+              {historyItems.map((h) => (
+                <div key={h.run_id} className="flex items-center justify-between text-xs border-b border-line/60 pb-2">
+                  <div>
+                    <span className="font-bold text-ink">{h.run_id}</span> · Season: {h.season_code || "unavailable"} · Ranked: {h.ranked_count}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs h-7"
+                    onClick={() => recommendationsApi.getRun(h.run_id).then((r) => setPhase4Run(r)).catch(() => {})}
+                  >
+                    Load Snapshot
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ── Evaluation Results ── */}
       {decision && (

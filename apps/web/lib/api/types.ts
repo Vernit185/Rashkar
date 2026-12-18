@@ -1188,3 +1188,140 @@ export interface CropDecisionResponse {
   top_limiting_factors: string[];
   pending_followup_questions_count: number;
 }
+
+// ── Phase 4 Deterministic Crop Recommendation Engine ─────────────────────────
+
+export type Phase4CriterionStatus = "optimal" | "acceptable" | "marginal" | "violated" | "unknown";
+export type Phase4SuitabilityState = "suitable" | "conditional" | "unsuitable" | "insufficient_evidence";
+export type Phase4EvidenceConfidenceLevel = "high" | "moderate" | "low" | "insufficient";
+
+export interface Phase4CriterionEvaluation {
+  criterion_key: string;
+  sub_parameter?: string | null;
+  status: Phase4CriterionStatus;
+  observed_value?: any;
+  observed_unit?: string | null;
+  observed_origin: string;
+  threshold_or_range?: string | null;
+  threshold_unit?: string | null;
+  source_id?: string | null;
+  page_or_table_ref?: string | null;
+  evidence_tier?: string | null;
+  is_hard_constraint: boolean;
+  geographic_applicability?: string | null;
+  explanation: string;
+  mitigation?: string | null;
+}
+
+export interface Phase4RequiredFarmerInput {
+  field_key: string;
+  label: string;
+  field_type: "boolean" | "choice" | "number" | "string" | string;
+  allowed_values?: string[] | null;
+  unit?: string | null;
+  reason: string;
+  affected_crops: string[];
+}
+
+export interface Phase4ZoneSubfieldEvaluation {
+  zone_code?: string | null;
+  zone_name?: string | null;
+  soil_mapping_unit_code?: string | null;
+  area_hectares: number;
+  area_percent: number;
+  suitability_state: Phase4SuitabilityState;
+  criteria: Phase4CriterionEvaluation[];
+  hard_constraint_violations: string[];
+  marginal_reasons: string[];
+  unresolved_reasons: string[];
+}
+
+export interface Phase4CropRecommendationCandidate {
+  canonical_crop_code: string;
+  english_name: string;
+  scientific_name: string;
+  marathi_name?: string | null;
+  category: string;
+  cycle_type: string;
+  rank?: number | null;
+  suitability_state: Phase4SuitabilityState;
+  evidence_confidence: {
+    level: Phase4EvidenceConfidenceLevel;
+    factors: Record<string, any>;
+    explanation: string;
+  };
+  criteria: Phase4CriterionEvaluation[];
+  hard_constraint_violations: string[];
+  mitigation_requirements: string[];
+  missing_farmer_inputs: string[];
+  missing_institutional_knowledge: string[];
+  subfield_evaluations: Phase4ZoneSubfieldEvaluation[];
+  area_summary: {
+    suitable_area_percent: number;
+    conditional_marginal_area_percent: number;
+    unsuitable_area_percent: number;
+    unevaluated_area_percent: number;
+  };
+  approved_varieties_count: number;
+  source_citations: Array<{
+    source_id?: string | null;
+    page_or_table_ref?: string | null;
+    evidence_tier?: string | null;
+    geographic_applicability?: string | null;
+  }>;
+  ranking_key_breakdown: Record<string, any>;
+  explanation: string;
+}
+
+export interface RecommendationEvaluateRequest {
+  farm_id?: string;
+  analysis_date?: string;
+  manual_season_code?: string;
+  target_crops?: string[];
+  parent_run_id?: string;
+  farmer_inputs?: Record<string, any>;
+  include_live_soil_raster?: boolean;
+}
+
+export interface RecommendationRunResponse {
+  run_id: string;
+  parent_run_id?: string | null;
+  farm_id?: string | null;
+  evaluated_at: string;
+  analysis_date: string;
+  engine_version: string;
+  knowledge_snapshot_version: string;
+  input_hash: string;
+  evidence_snapshot_hash: string;
+  season_context: {
+    selected_season?: string | null;
+    derived_season?: string | null;
+    effective_season?: string | null;
+    derivation_status: string;
+    calendar_source?: string | null;
+    note: string;
+  };
+  spatial_summary: Record<string, any>;
+  ranked_recommendations: Phase4CropRecommendationCandidate[];
+  hard_excluded_candidates: Phase4CropRecommendationCandidate[];
+  insufficient_evidence_candidates: Phase4CropRecommendationCandidate[];
+  required_farmer_inputs: Phase4RequiredFarmerInput[];
+  unresolved_crop_aliases: Array<Record<string, any>>;
+  evidence_gate_summary: Record<string, any>;
+  governance_notice: string;
+}
+
+export interface RecommendationHistoryItem {
+  run_id: string;
+  parent_run_id?: string | null;
+  farm_id?: string | null;
+  evaluated_at: string;
+  analysis_date: string;
+  engine_version: string;
+  knowledge_snapshot_version: string;
+  season_code?: string | null;
+  ranked_count: number;
+  excluded_count: number;
+  insufficient_evidence_count: number;
+  top_crops: string[];
+}
