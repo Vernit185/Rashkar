@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from datetime import date
+from typing import Any, Dict, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from cropnet.services.api.app.core.config import settings
-from cropnet.services.api.app.models.data_foundation import DataSourceRegistryModel
+from cropnet.services.api.app.models.data_foundation import (
+    RIGHTS_STATUS_VALUES,
+    DataSourceRegistryModel,
+)
 
 PRIORITY_CROP_COHORT: Tuple[str, ...] = (
     "soybean",
@@ -72,6 +76,8 @@ ALLOWED_INSTITUTIONAL_DOMAINS: Tuple[str, ...] = (
     "www.pdkv.ac.in",
     "dbskkv.org",
     "www.dbskkv.org",
+    "oar.icrisat.org",
+    "agris.fao.org",
 )
 
 OFFICIAL_EVIDENCE_SOURCES: Tuple[Dict[str, Any], ...] = (
@@ -499,11 +505,128 @@ OFFICIAL_EVIDENCE_SOURCES: Tuple[Dict[str, Any], ...] = (
         "ingestion_status": "registered",
         "language_code": "en",
     },
+    # ── Phase 5C Current Institutional Sources (ICAR-CRIDA non-www & ICRISAT 2026) ──
+    {
+        "source_key": "icar_crida_ccp_portal",
+        "source_name": "ICAR-CRIDA Crop Contingency Plan Portal (ccp.html)",
+        "publisher": "ICAR - Central Research Institute for Dryland Agriculture (CRIDA), Hyderabad",
+        "source_category": "icar_publication",
+        "institution_type": "icar_crida",
+        "source_url": "https://icar-crida.res.in/ccp.html",
+        "source_type": "webpage",
+        "publication_year": 2026,
+        "geographic_coverage": "Maharashtra / All 11 Vidarbha Districts Contingency Portal (Strictly contingency strategies, not baseline suitability)",
+        "temporal_resolution": "Dynamic District Contingency Portal",
+        "spatial_resolution": "District / Farming Situation",
+        "licence_name": "ICAR-CRIDA Portal Terms (Permission Pending Verification)",
+        "rights_holder": "ICAR - Central Research Institute for Dryland Agriculture (CRIDA), Hyderabad",
+        "attribution_requirement": "ICAR-CRIDA, Hyderabad / Concerned SAU (PDKV Akola for Vidarbha)",
+        "attribution_requirements": "ICAR-CRIDA, Hyderabad / Concerned SAU (PDKV Akola for Vidarbha)",
+        "redistribution_allowed": False,
+        "commercial_use_allowed": False,
+        "licence_status": "permission_pending",
+        "rights_status": "permission_pending",
+        "access_status": "unavailable",
+        "permitted_usage": "pending_rights_verification",
+        "ingestion_status": "registered",
+        "language_code": "en",
+        "notes": "Current non-www ICAR-CRIDA contingency portal; strict HTTPS TLS verification fails on live host because server TLS certificate CN=www.icar-crida.res.in expired 2026-12-18T23:59:59Z.",
+    },
+    {
+        "source_key": "icrisat_maharashtra_anticipatory_plan_2026",
+        "source_name": "ICRISAT Anticipatory Action and Response Plan for Maharashtra (Kharif 2026)",
+        "publisher": "ICRISAT, ICAR-CRIDA, ILRI, IITM, IMD (Working Paper, May 2026)",
+        "source_category": "research_working_paper",
+        "institution_type": "icrisat",
+        "source_url": "https://oar.icrisat.org/13644/1/Anticipatory%20Action%20and%20Response%20Plan%20for%20Maharashtra.pdf",
+        "source_type": "pdf_publication",
+        "publication_year": 2026,
+        "geographic_coverage": "Maharashtra State & Districts (Kharif 2026 El Niño Anticipatory Contingency Forecast; includes MH-5/6/7/8 ACZs & districts)",
+        "temporal_resolution": "Kharif 2026 Seasonal Forecast (Published May 2026; Historical/Archived as of Dec 2026)",
+        "spatial_resolution": "Maharashtra State / ACZ / District / Block Summary",
+        "licence_name": "ICRISAT Copyright — Non-Commercial Sharing Permitted with Citation (OAR vs FAO AGRIS Licence Conflict Preserved)",
+        "licence_identifier": "icrisat_noncommercial_with_citation",
+        "licence_url": "https://oar.icrisat.org/13644/",
+        "rights_holder": "International Crops Research Institute for the Semi-Arid Tropics (ICRISAT)",
+        "permission_evidence": (
+            "PDF Page 2: '© International Crops Research Institute for the Semi-Arid Tropics (ICRISAT), 2026. All rights reserved. "
+            "ICRISAT holds the copyright to its publications, but these can be shared and duplicated for non-commercial purposes. "
+            "Permission to make digital or hard copies of part(s) or all of any publication for non-commercial use is hereby granted as long as ICRISAT is properly cited. "
+            "For any clarification, please contact the Director of Communication at info.comms@icrisat.org.' | "
+            "FAO AGRIS URL: https://agris.fao.org/search/en/providers/122437/records/6a32c4e4b9a0a56f302a7112"
+        ),
+        "permitted_use": "Non-commercial sharing and duplication with attribution; supplementary contingency research context only (~80% AI-generated work in progress).",
+        "commercial_use_allowed": False,
+        "derivative_works_allowed": False,
+        "excerpt_allowed": True,
+        "attribution_requirement": "International Crops Research Institute for the Semi-Arid Tropics (ICRISAT), 2026 — Non-Commercial with Citation (info.comms@icrisat.org)",
+        "attribution_requirements": "International Crops Research Institute for the Semi-Arid Tropics (ICRISAT), 2026 — Non-Commercial with Citation (info.comms@icrisat.org)",
+        "redistribution_allowed": False,
+        "licence_status": "non_commercial_restricted",
+        "rights_status": "restricted_noncommercial",
+        "access_status": "available",
+        "permitted_usage": "non_commercial_internal_review_only",
+        "rights_conflict_flag": True,
+        "rights_conflict_notes": (
+            "Metadata conflict preserved without inferring a permissive CC version: "
+            "FAO AGRIS (https://agris.fao.org/search/en/providers/122437/records/6a32c4e4b9a0a56f302a7112) lists generic 'cc_attribution' without a CC version; "
+            "ICRISAT OAR (https://oar.icrisat.org/13644/) reports \"['licenses_description_cc_attribution' not defined]\"; "
+            "PDF Page 2 explicitly states 'All rights reserved... shared and duplicated for non-commercial purposes'. "
+            "Requires verifiable rights clarification before operational reuse and remains non-commercial only."
+        ),
+        "third_party_materials_restricted": True,
+        "third_party_materials_notes": (
+            "Co-prepared with ICAR-CRIDA, ILRI, IITM, IMD and Maharashtra SAUs (MPKV, PDKV, VNMKV, DBSKKV); "
+            "third-party climate figures, institutional logos, and tables remain subject to their respective owners."
+        ),
+        "ingestion_status": "registered",
+        "language_code": "en",
+        "notes": (
+            "OAR record: https://oar.icrisat.org/13644/ | FAO AGRIS: https://agris.fao.org/search/en/providers/122437/records/6a32c4e4b9a0a56f302a7112 | "
+            "Authors disclose report is a work in progress and approximately 80% generated using AI-based methods (iSAT); archived Kharif 2026 seasonal plan."
+        ),
+    },
 )
 
 
+_LEGACY_TO_RIGHTS = {
+    "verified_reusable": "permission_granted",
+    "non_commercial_restricted": "restricted_noncommercial",
+    "permission_pending": "permission_pending",
+    "access_pending": "unverified",
+    "restricted": "permission_denied",
+    "rejected": "permission_denied",
+    "expired": "expired",
+    "superseded": "superseded",
+}
+
+_RIGHTS_TO_LEGACY = {
+    "unverified": "access_pending",
+    "permission_pending": "permission_pending",
+    "permission_granted": "verified_reusable",
+    "restricted_noncommercial": "non_commercial_restricted",
+    "permission_denied": "rejected",
+    "expired": "restricted",
+    "superseded": "restricted",
+}
+
+
+def normalize_rights_status(raw_status: Optional[str]) -> str:
+    """Normalize either Phase 5C canonical or Phase 5A legacy licence states into Phase 5C rights states."""
+    val = (raw_status or "unverified").strip().lower()
+    if val in RIGHTS_STATUS_VALUES:
+        return val
+    return _LEGACY_TO_RIGHTS.get(val, "unverified")
+
+
+def rights_to_legacy_licence_status(rights_status: str) -> str:
+    """Map a Phase 5C rights status back to backward-compatible Phase 5A/2 licence_status."""
+    norm = normalize_rights_status(rights_status)
+    return _RIGHTS_TO_LEGACY.get(norm, "permission_pending")
+
+
 def seed_official_evidence_sources(db: Session) -> int:
-    """Idempotently register all 7 official institutional sources with exact URLs and licence metadata."""
+    """Idempotently register all official institutional sources with exact URLs and rights metadata."""
     created = 0
     existing_by_key = {
         row.source_key: row
@@ -512,10 +635,14 @@ def seed_official_evidence_sources(db: Session) -> int:
     for spec in OFFICIAL_EVIDENCE_SOURCES:
         row = existing_by_key.get(spec["source_key"])
         if row is None:
-            db.add(DataSourceRegistryModel(**spec))
+            payload = dict(spec)
+            payload.setdefault("rights_status", normalize_rights_status(payload.get("licence_status")))
+            payload.setdefault("rights_holder", payload.get("publisher"))
+            payload.setdefault("attribution_requirements", payload.get("attribution_requirement"))
+            db.add(DataSourceRegistryModel(**payload))
             created += 1
         else:
-            # Backfill Phase 5A metadata columns if null without overwriting admin licence decisions
+            # Backfill missing metadata columns without overwriting existing admin decisions or historical candidates
             if not getattr(row, "source_type", None):
                 row.source_type = spec["source_type"]
             if getattr(row, "publication_year", None) is None and spec["publication_year"] is not None:
@@ -526,39 +653,106 @@ def seed_official_evidence_sources(db: Session) -> int:
                 row.language_code = spec["language_code"]
             if not row.source_url:
                 row.source_url = spec["source_url"]
-    if created:
-        db.commit()
-    else:
-        db.commit()
+            if not getattr(row, "rights_status", None) or row.rights_status == "unverified":
+                row.rights_status = spec.get("rights_status") or normalize_rights_status(row.licence_status)
+            if not getattr(row, "rights_holder", None):
+                row.rights_holder = spec.get("rights_holder") or row.publisher
+            if not getattr(row, "attribution_requirements", None):
+                row.attribution_requirements = spec.get("attribution_requirements") or row.attribution_requirement
+            if not getattr(row, "licence_url", None) and spec.get("licence_url"):
+                row.licence_url = spec["licence_url"]
+            if not getattr(row, "permission_evidence", None) and spec.get("permission_evidence"):
+                row.permission_evidence = spec["permission_evidence"]
+            if not getattr(row, "rights_conflict_notes", None) and spec.get("rights_conflict_notes"):
+                row.rights_conflict_notes = spec["rights_conflict_notes"]
+                if spec.get("rights_conflict_flag"):
+                    row.rights_conflict_flag = True
+    db.commit()
     return created
 
 
-def check_source_licence_eligibility(
-    source: DataSourceRegistryModel,
+def check_source_rights_eligibility(
+    source_or_version: Any,
     *,
-    deployment_usage_mode: str | None = None,
+    deployment_usage_mode: Optional[str] = None,
+    reference_date: Optional[date] = None,
 ) -> Tuple[bool, str]:
-    """Enforce source licence gates prior to activating operational evidence."""
+    """Enforce Phase 5C source/document-version rights gates prior to operational evidence activation."""
     mode = (deployment_usage_mode or getattr(settings, "DEPLOYMENT_USAGE_MODE", "non_commercial_advisory")).strip().lower()
-    l_status = (source.licence_status or "").strip().lower()
+    ref_day = reference_date or date.today()
 
-    if l_status == "verified_reusable":
-        return True, "Source licence verified reusable."
+    src_key = getattr(source_or_version, "source_key", None) or getattr(source_or_version, "version_label", None) or "unknown_source"
+    raw_rights = getattr(source_or_version, "rights_status", None)
+    raw_lic = getattr(source_or_version, "licence_status", None)
 
-    if l_status == "non_commercial_restricted":
+    # Respect either Phase 5C rights_status or Phase 5A legacy licence_status updates cleanly
+    eff_status = normalize_rights_status(raw_rights)
+    if eff_status == "unverified" and raw_lic:
+        eff_status = normalize_rights_status(raw_lic)
+    elif raw_lic and normalize_rights_status(raw_lic) != eff_status and getattr(source_or_version, "rights_verified_at", None) is None:
+        # Honor legacy test or admin updates to licence_status if rights_verified_at wasn't explicitly written
+        eff_status = normalize_rights_status(raw_lic)
+
+    expiry = getattr(source_or_version, "rights_expiry_date", None)
+    if expiry is not None and expiry < ref_day:
+        return (
+            False,
+            f"Rights expired on {expiry.isoformat()} for source/version '{src_key}'; operational use is blocked until renewed authorization is verified.",
+        )
+
+    if eff_status in ("unverified", "permission_pending", "permission_denied", "expired", "superseded"):
+        return (
+            False,
+            f"Source '{src_key}' has rights_status='{eff_status}' (licence_status='{raw_lic}'); operational approval is blocked until reuse permissions are verified.",
+        )
+
+    if getattr(source_or_version, "rights_conflict_flag", False) and getattr(source_or_version, "rights_verified_at", None) is None:
+        return (
+            False,
+            f"Unresolved rights conflict on source '{src_key}': verifiable rights clarification is required before operational reuse.",
+        )
+
+    if eff_status == "restricted_noncommercial":
         if mode == "commercial":
             return (
                 False,
-                f"Licence conflict: source '{source.source_key}' is non-commercial restricted and cannot be activated in a commercial deployment.",
+                f"Licence conflict: source '{src_key}' is restricted_noncommercial and cannot be used in commercial deployment mode.",
             )
-        if not (source.attribution_requirement or "").strip():
+        attr = (
+            getattr(source_or_version, "attribution_requirements", None)
+            or getattr(source_or_version, "attribution_requirement", None)
+            or ""
+        ).strip()
+        if not attr:
             return (
                 False,
-                f"Attribution requirement missing for non-commercial source '{source.source_key}'.",
+                f"Attribution requirement missing for non-commercial source '{src_key}'.",
             )
         return True, "Non-commercial sharing permitted with preserved institutional attribution."
 
+    if eff_status == "permission_granted":
+        if mode == "commercial" and getattr(source_or_version, "commercial_use_allowed", False) is False and getattr(source_or_version, "rights_verified_at", None) is not None:
+            return (
+                False,
+                f"Source '{src_key}' is permission_granted but commercial_use_allowed=false; blocked in commercial deployment mode.",
+            )
+        return True, "Source rights verified reusable."
+
     return (
         False,
-        f"Source '{source.source_key}' has licence_status='{source.licence_status}'; operational approval is blocked until reuse permissions are verified.",
+        f"Source '{src_key}' has unsupported rights_status='{eff_status}'; operational approval blocked.",
+    )
+
+
+def check_source_licence_eligibility(
+    source: Any,
+    *,
+    deployment_usage_mode: str | None = None,
+    reference_date: Optional[date] = None,
+) -> Tuple[bool, str]:
+    """Backward-compatible wrapper around Phase 5C `check_source_rights_eligibility`."""
+    return check_source_rights_eligibility(
+        source,
+        deployment_usage_mode=deployment_usage_mode,
+        reference_date=reference_date,
     )

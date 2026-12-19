@@ -296,20 +296,30 @@ def test_icar_crida_contingency_isolated_from_phase3_and_phase4_baseline_recomme
 
         # Run Phase 4 deterministic recommendation engine for Nagpur Soybean: MUST remain INSUFFICIENT_EVIDENCE
         analysis_input = TypedAnalysisInput(
+            owner_id="farmer-nagpur-1",
             farm_id="farm-nagpur-contingency-test",
             analysis_date=date(2026, 7, 1),
-            season="kharif",
-            administrative=AdministrativeContextInput(state="Maharashtra", district="Nagpur"),
-            soil=SoilObservationBundle(
-                laboratory=LaboratorySoilObservations(
-                    origin=ObservationOrigin.LABORATORY_MEASURED,
-                    ph=7.1,
-                    texture="clay_loam",
-                )
+            manual_season_code="kharif",
+            administrative_context=AdministrativeContextInput(
+                state="Maharashtra",
+                district="Nagpur",
+                coverage_status="verified_exact",
+                is_spatial_verified=True,
             ),
-            climate=ClimateContextInput(seasonal_rainfall_mm=850.0, mean_temp_c=28.0),
-            irrigation=IrrigationWaterContextInput(has_irrigation=False, reliability="rainfed"),
-            requested_crops=["soybean"],
+            soil_observations=SoilObservationBundle(
+                laboratory=LaboratorySoilObservations(origin=ObservationOrigin.LABORATORY_MEASURED, soil_ph=7.1)
+            ),
+            climate_context=ClimateContextInput(
+                origin=ObservationOrigin.MAPPED_OBSERVATION,
+                is_available=True,
+                annual_rainfall_mm=850.0,
+            ),
+            irrigation_water=IrrigationWaterContextInput(
+                availability_origin=ObservationOrigin.FARMER_REPORTED,
+                irrigation_available=False,
+                reliability="rainfed",
+            ),
+            target_crops=["soybean"],
         )
         rec = evaluate_crop_recommendations(db, analysis_input=analysis_input, owner_id="farmer-nagpur-1")
         assert len(rec.ranked_recommendations) == 0
@@ -402,7 +412,7 @@ def test_alembic_017_migration_chain_and_vidarbha_admin_api_contracts():
         cfg.set_main_option("sqlalchemy.url", db_url)
         command.stamp(cfg, "017_phase5b_vidarbha_evidence_batch1")
         command.downgrade(cfg, "016_phase5a_evidence_activation")
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "017_phase5b_vidarbha_evidence_batch1")
 
         with eng.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()

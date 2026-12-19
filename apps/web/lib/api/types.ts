@@ -1342,7 +1342,26 @@ export interface OfficialEvidenceSource {
   temporal_resolution?: string | null;
   spatial_resolution?: string | null;
   licence_name: string;
+  licence_url?: string | null;
   licence_status: string;
+  rights_status?: string;
+  rights_holder?: string | null;
+  licence_identifier?: string | null;
+  permission_evidence?: string | null;
+  permission_evidence_uri?: string | null;
+  permitted_use?: string | null;
+  commercial_use_allowed?: boolean;
+  derivative_works_allowed?: boolean;
+  excerpt_allowed?: boolean;
+  attribution_requirements?: string | null;
+  territorial_restrictions?: string | null;
+  rights_expiry_date?: string | null;
+  rights_verified_by?: string | null;
+  rights_verified_at?: string | null;
+  rights_conflict_flag?: boolean;
+  rights_conflict_notes?: string | null;
+  third_party_materials_restricted?: boolean;
+  third_party_materials_notes?: string | null;
   access_status: string;
   permitted_usage?: string | null;
   attribution_requirement?: string | null;
@@ -1402,8 +1421,16 @@ export interface ActivationCandidate {
   source_key: string;
   source_url?: string | null;
   licence_status: string;
+  rights_status?: string;
+  rights_conflict_flag?: boolean;
+  rights_expiry_date?: string | null;
   licence_name: string;
   attribution_requirement?: string | null;
+  contains_third_party_material?: boolean;
+  third_party_rights_note?: string | null;
+  ai_generated_fraction_note?: string | null;
+  blocked_approval_reason?: string | null;
+  operationally_eligible?: boolean;
   review_status: string;
   candidate_fact_type?: string | null;
   crop_name_raw?: string | null;
@@ -1506,6 +1533,57 @@ export interface ActivationReadinessReport {
     last_succeeded_at?: string | null;
   }>;
   vidarbha_districts_supported: string[];
+  source_readiness_matrix?: Array<{
+    source_key: string;
+    source_name: string;
+    source_url?: string | null;
+    rights_status: string;
+    rights_conflict_flag: boolean;
+    rights_expiry_date?: string | null;
+    last_ingestion_error?: string | null;
+    document_accessible: boolean;
+    document_ingested: boolean;
+    facts_extracted: boolean;
+    rights_verified: boolean;
+    facts_reviewed: boolean;
+    operationally_approved: boolean;
+    documents_count: number;
+    candidates_extracted_count: number;
+    candidates_reviewed_count: number;
+    operationally_approved_facts_count: number;
+    rights_gate_note: string;
+  }>;
+  rights_conflict_sources?: Array<Record<string, any>>;
+}
+
+export interface SourceRightsVerificationPayload {
+  rights_status:
+    | "unverified"
+    | "permission_pending"
+    | "permission_granted"
+    | "restricted_noncommercial"
+    | "permission_denied"
+    | "expired"
+    | "superseded";
+  action?: string;
+  reason: string;
+  dataset_version_id?: string;
+  rights_holder?: string;
+  licence_identifier?: string;
+  licence_url?: string;
+  permission_evidence?: string;
+  permission_evidence_uri?: string;
+  permitted_use?: string;
+  commercial_use_allowed?: boolean;
+  derivative_works_allowed?: boolean;
+  excerpt_allowed?: boolean;
+  redistribution_allowed?: boolean;
+  attribution_requirements?: string;
+  territorial_restrictions?: string;
+  rights_expiry_date?: string;
+  third_party_materials_restricted?: boolean;
+  third_party_materials_notes?: string;
+  resolve_conflict?: boolean;
 }
 
 export interface VidarbhaBatchRunResult {

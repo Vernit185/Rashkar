@@ -54,6 +54,7 @@ import type {
   DocumentPreviewResponse,
   IngestedSourceDocument,
   OfficialEvidenceSource,
+  SourceRightsVerificationPayload,
   VidarbhaBatchRunResult,
 } from "./types";
 
@@ -618,4 +619,21 @@ export const evidenceActivationApi = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
+  verifySourceRights: (sourceKey: string, payload: SourceRightsVerificationPayload) =>
+    apiFetch<Record<string, any>>(
+      `/api/v1/evidence-activation/sources/${encodeURIComponent(sourceKey)}/rights`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  uploadPermissionEvidence: (sourceKey: string, formData: FormData) =>
+    apiUpload<Record<string, any>>(
+      `/api/v1/evidence-activation/sources/${encodeURIComponent(sourceKey)}/permission-evidence/upload`,
+      formData
+    ),
+  getRightsAuditTrail: (sourceKey?: string) => {
+    const qs = sourceKey ? `?source_key=${encodeURIComponent(sourceKey)}` : "";
+    return apiFetch<Array<Record<string, any>>>(`/api/v1/evidence-activation/sources/rights-audit${qs}`);
+  },
 };

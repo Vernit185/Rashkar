@@ -24,6 +24,7 @@ from .data_foundation import (
     SourceDocumentModel,
     AgriculturalEvidenceCandidateModel,
     EvidenceReviewAuditModel,
+    SourceRightsAuditModel,
     SoilLayerObservationRecordModel,
     ClimateObservationRecordModel,
 )

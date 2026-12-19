@@ -19,19 +19,27 @@ from cropnet.services.api.app.schemas.evidence_activation import (
     ActivationCandidateReviewRequest,
     OfficialUrlIngestRequest,
     SourceLicenceUpdateRequest,
+    SourceRightsVerificationRequest,
     VidarbhaBatchRunRequest,
 )
-from cropnet.services.api.app.services.data_foundation.adapters import AdapterValidationError
+from cropnet.services.api.app.services.data_foundation.adapters import (
+    AdapterValidationError,
+    store_private_dataset_artifact,
+)
 from cropnet.services.api.app.services.evidence_activation.governance import (
     EvidenceActivationError,
     compute_activation_readiness,
     get_document_page_preview,
     list_activation_candidates,
+    list_source_rights_audit,
     review_activation_candidate,
     update_source_licence_status,
+    verify_source_rights,
 )
 from cropnet.services.api.app.services.evidence_activation.sources_catalog import (
     check_source_licence_eligibility,
+    check_source_rights_eligibility,
+    normalize_rights_status,
     seed_official_evidence_sources,
 )
 from cropnet.services.api.app.services.evidence_activation.url_ingestor import (
@@ -65,8 +73,10 @@ async def list_official_sources(
     sources = db.query(DataSourceRegistryModel).order_by(DataSourceRegistryModel.source_key).all()
     out: List[Dict[str, Any]] = []
     for s in sources:
-        ver_count = db.query(DatasetVersionModel).filter(DatasetVersionModel.source_id == s.id).count()
-        elig_ok, elig_msg = check_source_licence_eligibility(s)
+        versions = db.query(DatasetVersionModel).filter(DatasetVersionModel.source_id == s.id).all()
+        ver_count = len(versions)
+        elig_ok, elig_msg = check_source_rights_eligibility(s)
+        r_status = getattr(s, "rights_status", None) or normalize_rights_status(s.licence_status)
         out.append(
             {
                 "id": s.id,
@@ -82,7 +92,26 @@ async def list_official_sources(
                 "temporal_resolution": s.temporal_resolution,
                 "spatial_resolution": s.spatial_resolution,
                 "licence_name": s.licence_name,
+                "licence_url": getattr(s, "licence_url", None),
                 "licence_status": s.licence_status,
+                "rights_status": r_status,
+                "rights_holder": getattr(s, "rights_holder", None),
+                "licence_identifier": getattr(s, "licence_identifier", None),
+                "permission_evidence": getattr(s, "permission_evidence", None),
+                "permission_evidence_uri": getattr(s, "permission_evidence_uri", None),
+                "permitted_use": getattr(s, "permitted_use", None) or getattr(s, "permitted_usage", None),
+                "commercial_use_allowed": bool(getattr(s, "commercial_use_allowed", False)),
+                "derivative_works_allowed": bool(getattr(s, "derivative_works_allowed", False)),
+                "excerpt_allowed": bool(getattr(s, "excerpt_allowed", True)),
+                "attribution_requirements": getattr(s, "attribution_requirements", None) or s.attribution_requirement,
+                "territorial_restrictions": getattr(s, "territorial_restrictions", None),
+                "rights_expiry_date": s.rights_expiry_date.isoformat() if getattr(s, "rights_expiry_date", None) else None,
+                "rights_verified_by": getattr(s, "rights_verified_by", None),
+                "rights_verified_at": s.rights_verified_at.isoformat() if getattr(s, "rights_verified_at", None) else None,
+                "rights_conflict_flag": bool(getattr(s, "rights_conflict_flag", False)),
+                "rights_conflict_notes": getattr(s, "rights_conflict_notes", None),
+                "third_party_materials_restricted": bool(getattr(s, "third_party_materials_restricted", False)),
+                "third_party_materials_notes": getattr(s, "third_party_materials_notes", None),
                 "access_status": s.access_status,
                 "permitted_usage": getattr(s, "permitted_usage", None),
                 "attribution_requirement": s.attribution_requirement,
@@ -95,6 +124,17 @@ async def list_official_sources(
                 "operational_licence_eligible": elig_ok,
                 "operational_licence_note": elig_msg,
                 "versions_count": ver_count,
+                "versions": [
+                    {
+                        "id": v.id,
+                        "version_label": v.version_label,
+                        "rights_status": getattr(v, "rights_status", None) or r_status,
+                        "rights_expiry_date": v.rights_expiry_date.isoformat() if getattr(v, "rights_expiry_date", None) else None,
+                        "rights_verified_by": getattr(v, "rights_verified_by", None),
+                        "rights_verified_at": v.rights_verified_at.isoformat() if getattr(v, "rights_verified_at", None) else None,
+                    }
+                    for v in versions
+                ],
                 "notes": s.notes,
             }
         )
@@ -125,6 +165,102 @@ async def verify_source_licence(
         "permitted_usage": getattr(src, "permitted_usage", None),
         "access_status": src.access_status,
     }
+
+
+@router.post("/sources/{source_key}/rights")
+async def verify_source_rights_endpoint(
+    source_key: str,
+    payload: SourceRightsVerificationRequest,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Dict[str, Any]:
+    try:
+        return verify_source_rights(
+            db,
+            source_key=source_key,
+            dataset_version_id=payload.dataset_version_id,
+            action=payload.action,
+            rights_status=payload.rights_status,
+            reviewer_id=str(current_user.user_id),
+            reviewer_email=current_user.email,
+            reason=payload.reason,
+            rights_holder=payload.rights_holder,
+            licence_identifier=payload.licence_identifier,
+            licence_url=payload.licence_url,
+            permission_evidence=payload.permission_evidence,
+            permission_evidence_uri=payload.permission_evidence_uri,
+            permitted_use=payload.permitted_use,
+            commercial_use_allowed=payload.commercial_use_allowed,
+            derivative_works_allowed=payload.derivative_works_allowed,
+            excerpt_allowed=payload.excerpt_allowed,
+            redistribution_allowed=payload.redistribution_allowed,
+            attribution_requirements=payload.attribution_requirements,
+            territorial_restrictions=payload.territorial_restrictions,
+            rights_expiry_date=payload.rights_expiry_date,
+            third_party_materials_restricted=payload.third_party_materials_restricted,
+            third_party_materials_notes=payload.third_party_materials_notes,
+            resolve_conflict=payload.resolve_conflict,
+        )
+    except EvidenceActivationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/sources/{source_key}/permission-evidence/upload", status_code=status.HTTP_201_CREATED)
+async def upload_permission_evidence_artifact(
+    source_key: str,
+    file: UploadFile = File(...),
+    reason: str = Form(...),
+    rights_status: str = Form("permission_granted"),
+    rights_holder: Optional[str] = Form(None),
+    licence_url: Optional[str] = Form(None),
+    permitted_use: Optional[str] = Form(None),
+    commercial_use_allowed: bool = Form(False),
+    rights_expiry_date: Optional[date] = Form(None),
+    dataset_version_id: Optional[str] = Form(None),
+    resolve_conflict: bool = Form(False),
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Dict[str, Any]:
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Permission evidence file cannot be empty.")
+    safe_name = f"permission_{file.filename or 'authorization.pdf'}"
+    try:
+        storage_uri = store_private_dataset_artifact(
+            source_key=source_key,
+            version_label="rights_evidence",
+            filename=safe_name,
+            raw_bytes=raw_bytes,
+        )
+        return verify_source_rights(
+            db,
+            source_key=source_key,
+            dataset_version_id=dataset_version_id,
+            action="approve_rights" if rights_status in ("permission_granted", "restricted_noncommercial") else "update",
+            rights_status=rights_status,
+            reviewer_id=str(current_user.user_id),
+            reviewer_email=current_user.email,
+            reason=reason,
+            rights_holder=rights_holder,
+            licence_url=licence_url,
+            permission_evidence=f"Uploaded written authorization file: {file.filename or 'authorization.pdf'} ({len(raw_bytes)} bytes)",
+            permission_evidence_uri=storage_uri,
+            permitted_use=permitted_use,
+            commercial_use_allowed=commercial_use_allowed,
+            rights_expiry_date=rights_expiry_date,
+            resolve_conflict=resolve_conflict,
+        )
+    except (EvidenceActivationError, AdapterValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/sources/rights-audit")
+async def get_source_rights_audit_trail(
+    source_key: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+) -> List[Dict[str, Any]]:
+    return list_source_rights_audit(db, source_key=source_key)
 
 
 @router.post("/sources/{source_key}/ingest-url", status_code=status.HTTP_201_CREATED)

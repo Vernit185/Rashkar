@@ -104,6 +104,8 @@ _CROP_PROSE_PATTERNS: Tuple[Tuple[str, str], ...] = (
     (r"\b(?:rice|paddy)\b|भात", "rice"),
     (r"\b(?:maize|corn)\b|मका", "maize"),
     (r"\b(?:safflower|kardi)\b|करडई", "safflower"),
+    (r"\b(?:bajra|pearl\s*millet)\b|बाजरी", "bajra"),
+    (r"\b(?:ragi|finger\s*millet)\b|नाचणी", "ragi"),
 )
 
 _CONTINGENCY_TRIGGERS = (
@@ -203,6 +205,24 @@ def _strict_map_zone(raw_zone: Optional[str]) -> Tuple[Optional[str], str]:
     return None, "unmapped_source_region"
 
 
+def _detect_third_party_material(text: str, source_key: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    low = (text or "").lower()
+    if any(
+        tok in low
+        for tok in (
+            "india meteorological department",
+            "indian institute of tropical meteorology",
+            "adapted from",
+            "source: imd",
+            "source: iitm",
+            "third-party",
+            "courtesy",
+        )
+    ):
+        return True, "Passage references external institutional data/figures (e.g., IMD/IITM/collaborator); verify third-party rights separately."
+    if source_key and "icrisat" in source_key.lower() and ("table " in low or "figure " in low or "ndvi" in low):
+        return True, "ICRISAT working paper table/figure may incorporate IMD/IITM/ICAR/SAU third-party materials."
+    return False, None
 def _extract_field_line(block: str, patterns: Tuple[str, ...]) -> Optional[str]:
     for pat in patterns:
         m = re.search(pat, block, flags=re.IGNORECASE)
@@ -242,18 +262,25 @@ def _split_candidates_from_page(
     if not blocks:
         blocks = [text.strip()]
 
-    # Also split long single-newline recommendation documents into numbered/clause chunks if needed
+    # Also split long single-newline recommendation documents into numbered/clause/bullet chunks if needed
     refined_blocks: List[str] = []
     for blk in blocks:
         if len(blk) > 1200 and "\n" in blk:
             parts = [
                 p.strip()
-                for p in re.split(r"\n(?=(?:\d+\.|Table\s+\d+|Recommendation|Crop\s*:|पिक\s*:))", blk, flags=re.IGNORECASE)
+                for p in re.split(r"\n(?=(?:\d+\.|•|Table\s+\d+|Recommendation|Crop\s*:|पिक\s*:))", blk, flags=re.IGNORECASE)
                 if len(p.strip()) >= 20
             ]
             refined_blocks.extend(parts or [blk])
         else:
             refined_blocks.append(blk)
+
+    is_icrisat = bool(source_key and "icrisat" in source_key.lower())
+    icrisat_ai_note = (
+        "Author-disclosed work in progress (~80% generated using AI-based methods / iSAT); supplementary research contingency context only."
+        if is_icrisat
+        else None
+    )
 
     # Detect page-level headings/table labels for provenance context
     heading_match = re.search(r"^(?:Table\s+\d+[^\n]*|##?\s*[^\n]+|[A-Z][A-Za-z\s]{4,60}:)", text, re.MULTILINE)
@@ -277,10 +304,10 @@ def _split_candidates_from_page(
         protection = _extract_field_line(block, (r"(?:Crop\s*Protection|Plant\s*Protection|Pest\s*Management)\s*[:\-]\s*([^\n;|]+)",))
         general_adv = _extract_field_line(block, (r"(?:General\s*Advis(?:e|ory)|Extension\s*Note)\s*[:\-]\s*([^\n;|]+)",))
 
-        # Prose-level PDKV / ICAR-CRIDA extraction ONLY when explicit recommendation or agronomic clause exists
+        # Prose-level PDKV / ICAR-CRIDA / ICRISAT extraction ONLY when explicit recommendation or agronomic clause exists
         is_prose_rec = bool(
             re.search(
-                r"\b(?:recommended|recommendation|spacing|seed\s*rate|npk|variety|varieties|intercrop|contingency|rainfed|sowing|शिफारस|वाण|पेरणी|आंतरपीक|बियाणे)\b",
+                r"\b(?:recommended|recommendation|spacing|seed\s*rate|npk|variety|varieties|intercrop|contingency|rainfed|sowing|drought\s*tolerant|vulnerable|el\s*ni|शिफारस|वाण|पेरणी|आंतरपीक|बियाणे)\b",
                 block,
                 re.IGNORECASE,
             )
@@ -329,8 +356,10 @@ def _split_candidates_from_page(
         if not any((crop_raw, variety, sowing_win, soil_cond, climate_cond, irrigation, duration, seed_rate, spacing, nutrient, rotation, protection, general_adv)):
             continue
         if crop_raw and not any((variety, sowing_win, season, soil_cond, climate_cond, irrigation, duration, seed_rate, spacing, nutrient, rotation, protection, general_adv)):
-            if "contingency" in block.lower() or "recommend" in block.lower() or "शिफारस" in block:
+            if any(tok in block.lower() for tok in ("contingency", "recommend", "शिफारस", "drought", "vulnerable", "resilient", "el ni")):
                 general_adv = block[:250].strip()
+                if not season and is_icrisat and "kharif" in block.lower():
+                    season = "Kharif"
 
         alias_info = resolve_crop_alias(db, crop_raw) if crop_raw else {"canonical_crop_code": None, "status": "unmapped"}
         canonical_code = alias_info.get("canonical_crop_code")
@@ -342,7 +371,8 @@ def _split_candidates_from_page(
         zone_code, zone_status = _strict_map_zone(zone_raw or pdkv_zone)
         taluka_exc = _detect_taluka_exceptions(block)
         lang_code = _detect_language_code(block, language_hint)
-        ev_category = _detect_evidence_category(block, source_key=source_key)
+        ev_category = "contingency_plan" if is_icrisat else _detect_evidence_category(block, source_key=source_key)
+        third_party_flag, third_party_note = _detect_third_party_material(block, source_key=source_key)
 
         # Preserve explicit Vidarbha district list when ICAR Maharashtra or Vidarbha advisory applies
         if is_icar_2025 and "vidarbha" in (geo_orig or "").lower() and not vidarbha_hits:
@@ -351,7 +381,10 @@ def _split_candidates_from_page(
         district_app = ", ".join(vidarbha_hits) if vidarbha_hits else district_raw
         uncertain_geo = not bool(zone_code or district_app or geo_orig)
 
-        if is_icar_2025 or publication_year == 2025:
+        if is_icrisat:
+            # Published May 2026 for Kharif 2026 seasonal forecast; historical/archived by Dec 2026
+            temp_status = "archived_seasonal"
+        elif is_icar_2025 or publication_year == 2025:
             temp_status = "archived_2025"
         else:
             temp_status = "historical_unconfirmed"
@@ -411,13 +444,20 @@ def _split_candidates_from_page(
                     "extracted_value_normalized": val_raw,
                     "extracted_unit": unit,
                     "missing_unit_flag": missing_unit,
-                    "evidence_tier": "tier_1" if "icar" in (default_source_region or "").lower() or ftype != "general_advice" else "tier_2",
+                    "evidence_tier": (
+                        "tier_2"
+                        if is_icrisat
+                        else ("tier_1" if "icar" in (default_source_region or "").lower() or ftype != "general_advice" else "tier_2")
+                    ),
                     "temporal_status": temp_status,
                     "applicable_year": publication_year,
                     "evidence_category": ev_category,
                     "source_region_zone": pdkv_zone or _detect_pdkv_source_zone(geo_orig or ""),
                     "taluka_exceptions": taluka_exc,
                     "language_code": lang_code,
+                    "contains_third_party_material": third_party_flag,
+                    "third_party_rights_note": third_party_note,
+                    "ai_generated_fraction_note": icrisat_ai_note,
                     "page_or_table_ref": page_ref,
                     "supporting_passage": block[:450],
                     "extraction_method": extraction_method,

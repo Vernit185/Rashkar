@@ -42,6 +42,11 @@ VIDARBHA_BATCH1_SOURCE_KEYS: tuple[str, ...] = (
     "icar_crida_amravati_contingency_plan",
 )
 
+PHASE5C_CURRENT_SOURCE_KEYS: tuple[str, ...] = (
+    "icar_crida_ccp_portal",
+    "icrisat_maharashtra_anticipatory_plan_2026",
+)
+
 _YEAR_RE = re.compile(r"\b(20[12][0-9])\b")
 
 
@@ -203,6 +208,69 @@ def discover_icar_crida_maharashtra_links(
         "discovered_plan_count": len(maharashtra_plans),
         "vidarbha_plans_count": sum(1 for p in maharashtra_plans if p["is_vidarbha_district"]),
         "plans": maharashtra_plans,
+    }
+
+
+def discover_icar_crida_ccp_portal(
+    html: str,
+    *,
+    base_url: str = "https://icar-crida.res.in/ccp.html",
+) -> Dict[str, Any]:
+    """Inspect non-www ICAR-CRIDA ccp.html portal for documented Maharashtra / Vidarbha contingency endpoints and links."""
+    parser = _AnchorCollector()
+    parser.feed(html or "")
+
+    vidarbha_lookup = {d.lower(): d for d in VIDARBHA_DISTRICTS}
+    maharashtra_links: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for link in parser.links:
+        abs_url = urljoin(base_url, link["href"])
+        combined = f"{abs_url} {link['label']}".lower()
+        if not (".pdf" in abs_url.lower() or "maharas" in combined or "vidarbha" in combined or any(d in combined for d in vidarbha_lookup)):
+            continue
+        try:
+            validate_allowlisted_url(abs_url)
+        except AllowlistSecurityError:
+            continue
+        if abs_url in seen:
+            continue
+        seen.add(abs_url)
+        fname = abs_url.rstrip("/").split("/")[-1]
+        lf = f"{link['label']} {fname}".lower()
+        matched_v = next((v for k, v in vidarbha_lookup.items() if k in lf or (k == "buldana" and "buldhana" in lf)), None)
+        maharashtra_links.append(
+            {
+                "url": abs_url,
+                "label": link["label"],
+                "district": matched_v or (link["label"].strip() or fname),
+                "is_vidarbha_district": matched_v is not None,
+                "evidence_category": "contingency_plan",
+            }
+        )
+
+    # Also detect documented API / JSON endpoints declared cleanly in portal HTML (never invented)
+    api_endpoints: List[str] = []
+    for m in re.finditer(r"""["'](https?://[^"'\s<>]+|/[^"'\s<>]*(?:\.json|\.php|\.aspx|api/)[^"'\s<>]*)["']""", html or "", re.IGNORECASE):
+        candidate_ep = urljoin(base_url, m.group(1))
+        try:
+            validate_allowlisted_url(candidate_ep)
+            if candidate_ep not in api_endpoints:
+                api_endpoints.append(candidate_ep)
+        except AllowlistSecurityError:
+            continue
+
+    copyright_notice = None
+    m_copy = re.search(r"(Copyright[^<\n]{5,180}|©[^<\n]{5,180})", html or "", re.IGNORECASE)
+    if m_copy:
+        copyright_notice = re.sub(r"\s+", " ", m_copy.group(1)).strip()
+
+    return {
+        "portal_url": base_url,
+        "copyright_notice": copyright_notice,
+        "discovered_links_count": len(maharashtra_links),
+        "vidarbha_links_count": sum(1 for item in maharashtra_links if item["is_vidarbha_district"]),
+        "maharashtra_links": maharashtra_links,
+        "documented_endpoints": api_endpoints,
     }
 
 

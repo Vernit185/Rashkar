@@ -1810,7 +1810,7 @@ def _run_deterministic_engine(
             continue
         temp_st = getattr(f, "temporal_status", "current") or "current"
         app_yr = getattr(f, "applicable_year", None)
-        if temp_st == "historical_unconfirmed":
+        if temp_st in ("historical_unconfirmed", "archived_seasonal"):
             stale_by_crop[f.canonical_crop_code] = stale_by_crop.get(f.canonical_crop_code, 0) + 1
             continue
         if temp_st == "archived_2025" and today.year > (app_yr or 2025):
@@ -2263,6 +2263,29 @@ def evaluate_crop_recommendations(
         .filter(CropKnowledgeFactModel.review_status == "approved")
         .all()
     )
+    # Phase 5C runtime rights gate: expired / denied / pending / commercial-restricted registered sources
+    # must never contribute to new recommendations, without silently modifying stored facts or sources.
+    from cropnet.services.api.app.models.data_foundation import (
+        DatasetVersionModel as _DSVerModel,
+        DataSourceRegistryModel as _SrcRegModel,
+    )
+    from cropnet.services.api.app.services.evidence_activation.sources_catalog import (
+        check_source_rights_eligibility,
+    )
+
+    _src_by_key = {s.source_key: s for s in db.query(_SrcRegModel).all()}
+    _ver_by_id = {v.id: v for v in db.query(_DSVerModel).all()}
+    rights_filtered_facts: List[CropKnowledgeFactModel] = []
+    for _f in facts_rows:
+        _src = _src_by_key.get(_f.source_id)
+        if _src is not None and not check_source_rights_eligibility(_src, reference_date=analysis_input.analysis_date)[0]:
+            continue
+        _ver = _ver_by_id.get(_f.dataset_version_id) if _f.dataset_version_id else None
+        if _ver is not None and getattr(_ver, "rights_verified_at", None) is not None:
+            if not check_source_rights_eligibility(_ver, reference_date=analysis_input.analysis_date)[0]:
+                continue
+        rights_filtered_facts.append(_f)
+    facts_rows = rights_filtered_facts
     cycles_rows = (
         db.query(CropKnowledgeCycleModel)
         .filter(CropKnowledgeCycleModel.review_status == "approved")

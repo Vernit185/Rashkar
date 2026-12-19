@@ -54,6 +54,21 @@ export default function AdminEvidenceReviewPage() {
   const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
   const [reviewZones, setReviewZones] = useState<Record<string, string>>({});
   const [reviewTiers, setReviewTiers] = useState<Record<string, "tier_1" | "tier_2" | "tier_3">>({});
+  const [rightsInputs, setRightsInputs] = useState<
+    Record<
+      string,
+      {
+        rights_status: string;
+        licence_url: string;
+        permission_evidence: string;
+        permitted_use: string;
+        rights_expiry_date: string;
+        commercial_use_allowed: boolean;
+        resolve_conflict: boolean;
+        reason: string;
+      }
+    >
+  >({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -130,6 +145,37 @@ export default function AdminEvidenceReviewPage() {
       await loadAll();
     } catch (err: any) {
       setError(err?.message || "Vidarbha Batch 1 run failed.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleVerifyRights = async (sourceKey: string) => {
+    const draft = rightsInputs[sourceKey];
+    const reason = (draft?.reason || "").trim();
+    if (!reason) {
+      setError("Enter a verification explanation before updating source rights.");
+      return;
+    }
+    try {
+      setBusyId(`rights_${sourceKey}`);
+      setError(null);
+      setActionMsg(null);
+      const res = await evidenceActivationApi.verifySourceRights(sourceKey, {
+        rights_status: (draft?.rights_status || "permission_pending") as any,
+        action: draft?.rights_status === "permission_denied" ? "reject_rights" : "approve_rights",
+        reason,
+        licence_url: draft?.licence_url || undefined,
+        permission_evidence: draft?.permission_evidence || undefined,
+        permitted_use: draft?.permitted_use || undefined,
+        rights_expiry_date: draft?.rights_expiry_date || undefined,
+        commercial_use_allowed: draft?.commercial_use_allowed ?? false,
+        resolve_conflict: draft?.resolve_conflict ?? false,
+      });
+      setActionMsg(`Rights updated for '${sourceKey}': status='${res.rights_status}'.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || `Rights verification failed for ${sourceKey}.`);
     } finally {
       setBusyId(null);
     }
@@ -339,10 +385,10 @@ export default function AdminEvidenceReviewPage() {
                           </p>
                         </div>
                         <Badge
-                          variant={cand.licence_status === "verified_reusable" ? "default" : "outline"}
+                          variant={cand.operationally_eligible && cand.licence_status === "verified_reusable" ? "default" : "outline"}
                           className="text-[10px]"
                         >
-                          Licence: {cand.licence_status}
+                          Rights: {cand.rights_status || cand.licence_status}
                         </Badge>
                       </div>
 
@@ -374,8 +420,24 @@ export default function AdminEvidenceReviewPage() {
                         </div>
                       </div>
 
-                      {(cand.ambiguous_crop_flag || cand.missing_unit_flag || cand.uncertain_geography_flag || (cand.conflict_flags && cand.conflict_flags.length > 0)) && (
+                      {(cand.blocked_approval_reason ||
+                        cand.rights_conflict_flag ||
+                        cand.contains_third_party_material ||
+                        cand.ai_generated_fraction_note ||
+                        cand.ambiguous_crop_flag ||
+                        cand.missing_unit_flag ||
+                        cand.uncertain_geography_flag ||
+                        (cand.conflict_flags && cand.conflict_flags.length > 0)) && (
                         <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-900 space-y-0.5">
+                          {cand.blocked_approval_reason && (
+                            <p><strong>Blocked from operational approval:</strong> {cand.blocked_approval_reason}</p>
+                          )}
+                          {cand.rights_conflict_flag && <p>• Unresolved source rights metadata conflict</p>}
+                          {cand.contains_third_party_material && (
+                            <p>• Third-party material notice: {cand.third_party_rights_note || "Verify external ownership"}</p>
+                          )}
+                          {cand.ai_generated_fraction_note && <p>• Provenance notice: {cand.ai_generated_fraction_note}</p>}
+                          {cand.rights_expiry_date && <p>• Rights expiry: {cand.rights_expiry_date}</p>}
                           {cand.ambiguous_crop_flag && <p>• Ambiguous or unresolved crop identity</p>}
                           {cand.missing_unit_flag && <p>• Missing explicit numeric unit</p>}
                           {cand.uncertain_geography_flag && <p>• Uncertain geographic applicability</p>}
@@ -581,14 +643,184 @@ export default function AdminEvidenceReviewPage() {
                   </div>
                   <div className="text-[11px] text-ink/80 space-y-1">
                     <p><strong>Scope:</strong> {src.geographic_coverage}</p>
-                    <p><strong>Attribution:</strong> {src.attribution_requirement || "Required"}</p>
+                    <p><strong>Rights Holder:</strong> {src.rights_holder || src.publisher}</p>
+                    <p>
+                      <strong>Rights State:</strong> {src.rights_status || src.licence_status} ·{" "}
+                      <strong>Commercial Use:</strong> {src.commercial_use_allowed ? "Allowed" : "Restricted/No"}
+                      {src.rights_expiry_date ? ` · Expiry: ${src.rights_expiry_date}` : ""}
+                    </p>
+                    <p><strong>Attribution:</strong> {src.attribution_requirements || src.attribution_requirement || "Required"}</p>
                     <p><strong>Versions Ingested:</strong> {src.versions_count} · Status: {src.ingestion_status}</p>
+                    {src.rights_conflict_flag && (
+                      <p className="rounded bg-amber-50 border border-amber-200 p-2 text-amber-900">
+                        <strong>Rights Conflict:</strong> {src.rights_conflict_notes || "Conflicting repository licence metadata."}
+                      </p>
+                    )}
+                    {src.third_party_materials_restricted && (
+                      <p className="text-amber-800">
+                        <strong>Third-Party Material Notice:</strong> {src.third_party_materials_notes}
+                      </p>
+                    )}
+                    {src.permission_evidence && (
+                      <p className="text-ink/70"><strong>Permission Evidence:</strong> {src.permission_evidence}</p>
+                    )}
                     {src.last_ingestion_error && (
                       <p className="text-red-700 font-medium">
                         <strong>Last Error:</strong> {src.last_ingestion_error}
                       </p>
                     )}
                     <p className="text-muted">{src.operational_licence_note}</p>
+                  </div>
+                  <div className="rounded-lg border border-line/80 bg-canvas p-3 space-y-2 text-[11px]">
+                    <strong className="block text-ink">Admin Rights & Permission Verification</strong>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <select
+                        value={rightsInputs[src.source_key]?.rights_status ?? (src.rights_status || "permission_pending")}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              rights_status: e.target.value,
+                              licence_url: p[src.source_key]?.licence_url ?? (src.licence_url || ""),
+                              permission_evidence: p[src.source_key]?.permission_evidence ?? (src.permission_evidence || ""),
+                              permitted_use: p[src.source_key]?.permitted_use ?? (src.permitted_use || ""),
+                              rights_expiry_date: p[src.source_key]?.rights_expiry_date ?? (src.rights_expiry_date || ""),
+                              commercial_use_allowed: p[src.source_key]?.commercial_use_allowed ?? Boolean(src.commercial_use_allowed),
+                              resolve_conflict: p[src.source_key]?.resolve_conflict ?? false,
+                              reason: p[src.source_key]?.reason ?? "",
+                            },
+                          }))
+                        }
+                        className="h-8 rounded-md border border-line bg-white px-2 text-xs"
+                      >
+                        <option value="unverified">unverified</option>
+                        <option value="permission_pending">permission_pending</option>
+                        <option value="permission_granted">permission_granted</option>
+                        <option value="restricted_noncommercial">restricted_noncommercial</option>
+                        <option value="permission_denied">permission_denied</option>
+                        <option value="expired">expired</option>
+                        <option value="superseded">superseded</option>
+                      </select>
+                      <Input
+                        placeholder="Licence URL or authorization ref"
+                        value={rightsInputs[src.source_key]?.licence_url ?? (src.licence_url || "")}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              ...(p[src.source_key] || {
+                                rights_status: src.rights_status || "permission_pending",
+                                permission_evidence: src.permission_evidence || "",
+                                permitted_use: src.permitted_use || "",
+                                rights_expiry_date: src.rights_expiry_date || "",
+                                commercial_use_allowed: Boolean(src.commercial_use_allowed),
+                                resolve_conflict: false,
+                                reason: "",
+                              }),
+                              licence_url: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 text-xs"
+                      />
+                      <Input
+                        placeholder="Written permission reference / PDF quote"
+                        value={rightsInputs[src.source_key]?.permission_evidence ?? (src.permission_evidence || "")}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              ...(p[src.source_key] || {
+                                rights_status: src.rights_status || "permission_pending",
+                                licence_url: src.licence_url || "",
+                                permitted_use: src.permitted_use || "",
+                                rights_expiry_date: src.rights_expiry_date || "",
+                                commercial_use_allowed: Boolean(src.commercial_use_allowed),
+                                resolve_conflict: false,
+                                reason: "",
+                              }),
+                              permission_evidence: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 text-xs sm:col-span-2"
+                      />
+                      <Input
+                        placeholder="Permitted use scope"
+                        value={rightsInputs[src.source_key]?.permitted_use ?? (src.permitted_use || "")}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              ...(p[src.source_key] || {
+                                rights_status: src.rights_status || "permission_pending",
+                                licence_url: src.licence_url || "",
+                                permission_evidence: src.permission_evidence || "",
+                                rights_expiry_date: src.rights_expiry_date || "",
+                                commercial_use_allowed: Boolean(src.commercial_use_allowed),
+                                resolve_conflict: false,
+                                reason: "",
+                              }),
+                              permitted_use: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 text-xs"
+                      />
+                      <Input
+                        type="date"
+                        value={rightsInputs[src.source_key]?.rights_expiry_date ?? (src.rights_expiry_date || "")}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              ...(p[src.source_key] || {
+                                rights_status: src.rights_status || "permission_pending",
+                                licence_url: src.licence_url || "",
+                                permission_evidence: src.permission_evidence || "",
+                                permitted_use: src.permitted_use || "",
+                                commercial_use_allowed: Boolean(src.commercial_use_allowed),
+                                resolve_conflict: false,
+                                reason: "",
+                              }),
+                              rights_expiry_date: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 text-xs"
+                      />
+                      <Input
+                        placeholder="Admin audit explanation (required)"
+                        value={rightsInputs[src.source_key]?.reason ?? ""}
+                        onChange={(e) =>
+                          setRightsInputs((p) => ({
+                            ...p,
+                            [src.source_key]: {
+                              ...(p[src.source_key] || {
+                                rights_status: src.rights_status || "permission_pending",
+                                licence_url: src.licence_url || "",
+                                permission_evidence: src.permission_evidence || "",
+                                permitted_use: src.permitted_use || "",
+                                rights_expiry_date: src.rights_expiry_date || "",
+                                commercial_use_allowed: Boolean(src.commercial_use_allowed),
+                                resolve_conflict: false,
+                              }),
+                              reason: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 text-xs sm:col-span-2"
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === `rights_${src.source_key}`}
+                      onClick={() => handleVerifyRights(src.source_key)}
+                      className="text-xs h-8"
+                    >
+                      Save Rights Verification
+                    </Button>
                   </div>
                   <div className="flex flex-wrap gap-2 pt-1">
                     <Button
@@ -716,6 +948,53 @@ export default function AdminEvidenceReviewPage() {
                           )}
                         </div>
                       ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {readiness.source_readiness_matrix && readiness.source_readiness_matrix.length > 0 && (
+                <Card className="border-line">
+                  <CardContent className="p-5 space-y-3">
+                    <h3 className="text-sm font-extrabold text-ink">
+                      Source-Level Evidence Lifecycle Readiness (Accessibility vs. Legal Approval)
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead>
+                          <tr className="border-b border-line text-muted">
+                            <th className="py-2 pr-3">Source</th>
+                            <th className="py-2 pr-2">Rights State</th>
+                            <th className="py-2 pr-2">Accessible</th>
+                            <th className="py-2 pr-2">Ingested</th>
+                            <th className="py-2 pr-2">Extracted</th>
+                            <th className="py-2 pr-2">Rights Verified</th>
+                            <th className="py-2 pr-2">Reviewed</th>
+                            <th className="py-2">Operational</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {readiness.source_readiness_matrix.map((row) => (
+                            <tr key={row.source_key} className="border-b border-line/50">
+                              <td className="py-2 pr-3 font-medium text-ink">
+                                {row.source_name}
+                                {row.rights_conflict_flag && (
+                                  <span className="ml-1 text-[10px] text-amber-800">(Conflict)</span>
+                                )}
+                              </td>
+                              <td className="py-2 pr-2">{row.rights_status}</td>
+                              <td className="py-2 pr-2">{row.document_accessible ? "Yes" : "No"}</td>
+                              <td className="py-2 pr-2">{row.document_ingested ? "Yes" : "No"}</td>
+                              <td className="py-2 pr-2">{row.facts_extracted ? "Yes" : "No"}</td>
+                              <td className="py-2 pr-2">{row.rights_verified ? "Yes" : "No"}</td>
+                              <td className="py-2 pr-2">{row.facts_reviewed ? "Yes" : "No"}</td>
+                              <td className="py-2 font-bold">
+                                {row.operationally_approved ? "Approved" : "Blocked / Pending"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </CardContent>
                 </Card>

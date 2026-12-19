@@ -41,6 +41,7 @@ from cropnet.services.api.app.services.evidence_activation.extractor import (
 )
 from cropnet.services.api.app.services.evidence_activation.sources_catalog import (
     ALLOWED_INSTITUTIONAL_DOMAINS,
+    normalize_rights_status,
     seed_official_evidence_sources,
 )
 from cropnet.services.api.app.services.soil_ocr.ollama_client import OllamaOCRClient
@@ -202,6 +203,13 @@ def ingest_official_source_bytes(
         raise ControlledUrlIngestionError(f"Source '{source_key}' is not registered.")
     now = datetime.utcnow()
     src.last_attempted_at = now
+    eff_rights = normalize_rights_status(getattr(src, "rights_status", None) or src.licence_status)
+    if eff_rights in ("permission_denied", "expired") or (
+        getattr(src, "rights_expiry_date", None) is not None and src.rights_expiry_date < date.today()
+    ):
+        raise ControlledUrlIngestionError(
+            f"Rights gate blocked ingestion for '{source_key}': rights_status='{eff_rights}'."
+        )
 
     if not raw_bytes:
         raise ControlledUrlIngestionError("Payload cannot be empty.")
@@ -295,9 +303,9 @@ def ingest_official_source_bytes(
         is_scanned_doc = False
         warnings = []
 
-    # Req 12: When reuse rights are unclear (permission_pending), do NOT copy full copyrighted publication
+    # When reuse rights are unclear (permission_pending / unverified), do NOT copy full copyrighted publication
     # to disk or DB; store only minimum permitted excerpts + checksum & source URL reference.
-    if src.licence_status == "permission_pending" and not src.redistribution_allowed:
+    if eff_rights in ("permission_pending", "unverified") and not src.redistribution_allowed:
         storage_uri = "memory_redacted_pending_permission"
         stored_pages_payload = [
             {
@@ -329,8 +337,27 @@ def ingest_official_source_bytes(
         temporal_resolution=src.temporal_resolution,
         spatial_resolution=src.spatial_resolution,
         licence_name=src.licence_name,
+        licence_url=getattr(src, "licence_url", None),
         attribution_requirement=src.attribution_requirement,
         redistribution_allowed=src.redistribution_allowed,
+        rights_status=eff_rights,
+        rights_holder=getattr(src, "rights_holder", None) or src.publisher,
+        licence_identifier=getattr(src, "licence_identifier", None),
+        permission_evidence=getattr(src, "permission_evidence", None),
+        permission_evidence_uri=getattr(src, "permission_evidence_uri", None),
+        permitted_use=getattr(src, "permitted_use", None) or getattr(src, "permitted_usage", None),
+        commercial_use_allowed=bool(getattr(src, "commercial_use_allowed", False)),
+        derivative_works_allowed=bool(getattr(src, "derivative_works_allowed", False)),
+        excerpt_allowed=bool(getattr(src, "excerpt_allowed", True)),
+        attribution_requirements=getattr(src, "attribution_requirements", None) or src.attribution_requirement,
+        territorial_restrictions=getattr(src, "territorial_restrictions", None),
+        rights_expiry_date=getattr(src, "rights_expiry_date", None),
+        rights_verified_by=getattr(src, "rights_verified_by", None),
+        rights_verified_at=getattr(src, "rights_verified_at", None),
+        rights_conflict_flag=bool(getattr(src, "rights_conflict_flag", False)),
+        rights_conflict_notes=getattr(src, "rights_conflict_notes", None),
+        third_party_materials_restricted=bool(getattr(src, "third_party_materials_restricted", False)),
+        third_party_materials_notes=getattr(src, "third_party_materials_notes", None),
         content_sha256=sha256,
         parser_version=EXTRACTOR_VERSION,
         file_format=fmt,
@@ -456,6 +483,9 @@ def ingest_official_source_bytes(
             source_region_zone=cd.get("source_region_zone"),
             taluka_exceptions=cd.get("taluka_exceptions"),
             language_code=cd.get("language_code") or getattr(src, "language_code", None),
+            contains_third_party_material=bool(cd.get("contains_third_party_material", False)),
+            third_party_rights_note=cd.get("third_party_rights_note"),
+            ai_generated_fraction_note=cd.get("ai_generated_fraction_note"),
         )
         db.add(cand_model)
         db.flush()
@@ -521,6 +551,13 @@ def ingest_official_source_url(
         raise ControlledUrlIngestionError(f"Source '{source_key}' is not registered.")
     now = datetime.utcnow()
     src.last_attempted_at = now
+    eff_rights = normalize_rights_status(getattr(src, "rights_status", None) or src.licence_status)
+    if eff_rights in ("permission_denied", "expired") or (
+        getattr(src, "rights_expiry_date", None) is not None and src.rights_expiry_date < date.today()
+    ):
+        raise ControlledUrlIngestionError(
+            f"Rights gate blocked ingestion for '{source_key}': rights_status='{eff_rights}'."
+        )
     if not src.source_url:
         raise ControlledUrlIngestionError(f"Source '{source_key}' does not have an official URL registered.")
 

@@ -32,6 +32,16 @@ EVIDENCE_LIFECYCLE_STATUSES = (
     "superseded",
 )
 
+RIGHTS_STATUS_VALUES = (
+    "unverified",
+    "permission_pending",
+    "permission_granted",
+    "restricted_noncommercial",
+    "permission_denied",
+    "expired",
+    "superseded",
+)
+
 
 class DataSourceRegistryModel(Base):
     __tablename__ = "agri_data_sources"
@@ -56,6 +66,26 @@ class DataSourceRegistryModel(Base):
     publication_year = Column(Integer, nullable=True)
     source_type = Column(String(48), nullable=True)  # pdf_publication, webpage, dataset, api
     permitted_usage = Column(String(120), nullable=True)
+    # Phase 5C granular rights verification fields
+    rights_status = Column(String(32), nullable=False, default="unverified", index=True)
+    rights_holder = Column(String(255), nullable=True)
+    licence_identifier = Column(String(120), nullable=True)
+    permission_evidence = Column(Text, nullable=True)
+    permission_evidence_uri = Column(String(500), nullable=True)
+    permitted_use = Column(Text, nullable=True)
+    commercial_use_allowed = Column(Boolean, nullable=False, default=False)
+    derivative_works_allowed = Column(Boolean, nullable=False, default=False)
+    excerpt_allowed = Column(Boolean, nullable=False, default=True)
+    attribution_requirements = Column(Text, nullable=True)
+    territorial_restrictions = Column(String(255), nullable=True)
+    rights_expiry_date = Column(Date, nullable=True)
+    rights_verified_by = Column(String(120), nullable=True)
+    rights_verified_at = Column(DateTime, nullable=True)
+    rights_conflict_flag = Column(Boolean, nullable=False, default=False)
+    rights_conflict_notes = Column(Text, nullable=True)
+    third_party_materials_restricted = Column(Boolean, nullable=False, default=False)
+    third_party_materials_notes = Column(Text, nullable=True)
+
     ingestion_status = Column(String(48), nullable=False, default="registered")
     language_code = Column(String(16), nullable=True)
     last_ingestion_error = Column(Text, nullable=True)
@@ -90,8 +120,28 @@ class DatasetVersionModel(Base):
     spatial_resolution = Column(String(100), nullable=True)
     units_json = Column(JSON, nullable=True)
     licence_name = Column(String(200), nullable=False)
+    licence_url = Column(String(500), nullable=True)
     attribution_requirement = Column(Text, nullable=True)
     redistribution_allowed = Column(Boolean, nullable=False, default=False)
+    # Phase 5C document-version level rights metadata
+    rights_status = Column(String(32), nullable=False, default="unverified", index=True)
+    rights_holder = Column(String(255), nullable=True)
+    licence_identifier = Column(String(120), nullable=True)
+    permission_evidence = Column(Text, nullable=True)
+    permission_evidence_uri = Column(String(500), nullable=True)
+    permitted_use = Column(Text, nullable=True)
+    commercial_use_allowed = Column(Boolean, nullable=False, default=False)
+    derivative_works_allowed = Column(Boolean, nullable=False, default=False)
+    excerpt_allowed = Column(Boolean, nullable=False, default=True)
+    attribution_requirements = Column(Text, nullable=True)
+    territorial_restrictions = Column(String(255), nullable=True)
+    rights_expiry_date = Column(Date, nullable=True)
+    rights_verified_by = Column(String(120), nullable=True)
+    rights_verified_at = Column(DateTime, nullable=True)
+    rights_conflict_flag = Column(Boolean, nullable=False, default=False)
+    rights_conflict_notes = Column(Text, nullable=True)
+    third_party_materials_restricted = Column(Boolean, nullable=False, default=False)
+    third_party_materials_notes = Column(Text, nullable=True)
     content_sha256 = Column(String(64), nullable=False, index=True)
     parser_version = Column(String(64), nullable=False)
     file_format = Column(String(32), nullable=False)
@@ -312,6 +362,9 @@ class AgriculturalEvidenceCandidateModel(Base):
     source_region_zone = Column(String(120), nullable=True)
     taluka_exceptions = Column(Text, nullable=True)
     language_code = Column(String(16), nullable=True)
+    contains_third_party_material = Column(Boolean, nullable=False, default=False)
+    third_party_rights_note = Column(Text, nullable=True)
+    ai_generated_fraction_note = Column(String(200), nullable=True)
 
     reviewed_by = Column(String(120), nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
@@ -338,6 +391,27 @@ class EvidenceReviewAuditModel(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     candidate = relationship("AgriculturalEvidenceCandidateModel", back_populates="audit_events")
+
+
+class SourceRightsAuditModel(Base):
+    __tablename__ = "agri_source_rights_audit"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    source_id = Column(String(36), ForeignKey("agri_data_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    dataset_version_id = Column(String(36), ForeignKey("agri_dataset_versions.id", ondelete="SET NULL"), nullable=True, index=True)
+    previous_rights_status = Column(String(32), nullable=True)
+    new_rights_status = Column(String(32), nullable=False)
+    actor_id = Column(String(120), nullable=False)
+    actor_email = Column(String(200), nullable=True)
+    action = Column(String(32), nullable=False, default="update")
+    reason = Column(Text, nullable=False)
+    licence_url = Column(String(500), nullable=True)
+    permission_evidence = Column(Text, nullable=True)
+    permission_evidence_uri = Column(String(500), nullable=True)
+    commercial_use_allowed = Column(Boolean, nullable=True)
+    rights_expiry_date = Column(Date, nullable=True)
+    snapshot_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class SoilLayerObservationRecordModel(Base):
