@@ -19,6 +19,7 @@ from cropnet.services.api.app.schemas.evidence_activation import (
     ActivationCandidateReviewRequest,
     OfficialUrlIngestRequest,
     SourceLicenceUpdateRequest,
+    VidarbhaBatchRunRequest,
 )
 from cropnet.services.api.app.services.data_foundation.adapters import AdapterValidationError
 from cropnet.services.api.app.services.evidence_activation.governance import (
@@ -38,6 +39,9 @@ from cropnet.services.api.app.services.evidence_activation.url_ingestor import (
     ControlledUrlIngestionError,
     ingest_official_source_bytes,
     ingest_official_source_url,
+)
+from cropnet.services.api.app.services.evidence_activation.vidarbha_batch import (
+    run_vidarbha_evidence_batch,
 )
 
 router = APIRouter()
@@ -84,6 +88,10 @@ async def list_official_sources(
                 "attribution_requirement": s.attribution_requirement,
                 "redistribution_allowed": s.redistribution_allowed,
                 "ingestion_status": getattr(s, "ingestion_status", "registered"),
+                "language_code": getattr(s, "language_code", "en") or "en",
+                "last_ingestion_error": getattr(s, "last_ingestion_error", None),
+                "last_attempted_at": s.last_attempted_at.isoformat() if getattr(s, "last_attempted_at", None) else None,
+                "last_succeeded_at": s.last_succeeded_at.isoformat() if getattr(s, "last_succeeded_at", None) else None,
                 "operational_licence_eligible": elig_ok,
                 "operational_licence_note": elig_msg,
                 "versions_count": ver_count,
@@ -229,6 +237,8 @@ async def get_activation_candidates(
     season: Optional[str] = Query(None),
     review_status: Optional[str] = Query(None),
     candidate_fact_type: Optional[str] = Query(None),
+    evidence_category: Optional[str] = Query(None),
+    language_code: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_admin),
 ) -> List[Dict[str, Any]]:
@@ -242,6 +252,8 @@ async def get_activation_candidates(
         season=season,
         review_status=review_status,
         candidate_fact_type=candidate_fact_type,
+        evidence_category=evidence_category,
+        language_code=language_code,
     )
 
 
@@ -286,4 +298,19 @@ async def get_activation_readiness(
         zone_code=zone_code,
         district=district,
         target_year=target_year,
+    )
+
+
+@router.post("/vidarbha-batch/run", status_code=status.HTTP_200_OK)
+async def execute_vidarbha_batch_ingestion(
+    payload: Optional[VidarbhaBatchRunRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+) -> Dict[str, Any]:
+    req = payload or VidarbhaBatchRunRequest()
+    return run_vidarbha_evidence_batch(
+        db,
+        source_keys=req.source_keys,
+        triggered_by=str(current_user.user_id),
+        resume_failed_only=req.resume_failed_only,
     )

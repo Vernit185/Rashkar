@@ -33,3 +33,8 @@ class ActivationCandidateReviewRequest(BaseModel):
     reviewed_value_normalized: Optional[str] = None
     reviewed_unit: Optional[str] = None
     reviewed_temporal_status: Optional[str] = None
+
+
+class VidarbhaBatchRunRequest(BaseModel):
+    source_keys: Optional[List[str]] = None
+    resume_failed_only: bool = False

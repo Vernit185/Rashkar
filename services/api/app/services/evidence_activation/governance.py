@@ -30,6 +30,7 @@ from cropnet.services.api.app.services.crop_knowledge.unified_service import (
 )
 from cropnet.services.api.app.services.evidence_activation.sources_catalog import (
     PRIORITY_CROP_COHORT,
+    VIDARBHA_BATCH1_PRIORITY_CROPS,
     VIDARBHA_DISTRICTS,
     check_source_licence_eligibility,
     seed_official_evidence_sources,
@@ -171,6 +172,8 @@ def list_activation_candidates(
     season: Optional[str] = None,
     review_status: Optional[str] = None,
     candidate_fact_type: Optional[str] = None,
+    evidence_category: Optional[str] = None,
+    language_code: Optional[str] = None,
     limit: int = 200,
 ) -> List[Dict[str, Any]]:
     """List extracted candidates enriched with source licence, institution, and audit metadata."""
@@ -199,6 +202,10 @@ def list_activation_candidates(
         q = q.filter(AgriculturalEvidenceCandidateModel.review_status == review_status.strip())
     if candidate_fact_type:
         q = q.filter(AgriculturalEvidenceCandidateModel.candidate_fact_type == candidate_fact_type.strip())
+    if evidence_category:
+        q = q.filter(AgriculturalEvidenceCandidateModel.evidence_category == evidence_category.strip())
+    if language_code:
+        q = q.filter(AgriculturalEvidenceCandidateModel.language_code == language_code.strip().lower())
 
     rows = q.order_by(AgriculturalEvidenceCandidateModel.created_at.desc()).limit(min(max(limit, 1), 500)).all()
     out: List[Dict[str, Any]] = []
@@ -236,6 +243,10 @@ def list_activation_candidates(
                 "agro_climatic_zone_raw": cand.agro_climatic_zone_raw,
                 "agro_climatic_zone_code": cand.agro_climatic_zone_code,
                 "zone_mapping_status": cand.zone_mapping_status,
+                "source_region_zone": getattr(cand, "source_region_zone", None),
+                "taluka_exceptions": getattr(cand, "taluka_exceptions", None),
+                "evidence_category": getattr(cand, "evidence_category", "baseline_recommendation"),
+                "language_code": getattr(cand, "language_code", getattr(doc, "language_code", "en")) or "en",
                 "geography_original": cand.geography_original,
                 "district_applicability": cand.district_applicability,
                 "vidarbha_districts": cand.vidarbha_districts_json,
@@ -430,8 +441,12 @@ def review_activation_candidate(
     promoted_fact_id: Optional[str] = None
     promoted_variety_id: Optional[str] = None
     promoted_rotation_id: Optional[str] = None
+    ev_cat = getattr(cand, "evidence_category", "baseline_recommendation") or "baseline_recommendation"
 
-    if ftype == "variety" and cand.variety:
+    # ICAR-CRIDA contingency recommendations MUST stay isolated from normal-season Phase 3/4 suitability rules.
+    if ev_cat == "contingency_plan":
+        pass
+    elif ftype == "variety" and cand.variety:
         v_code = f"{cand.canonical_crop_code}_{cand.variety.strip().lower().replace(' ', '_')}"[:80]
         existing_v = (
             db.query(CropVarietyModel)
@@ -556,6 +571,8 @@ def review_activation_candidate(
             snapshot_json={
                 "canonical_crop_code": cand.canonical_crop_code,
                 "candidate_fact_type": ftype,
+                "evidence_category": ev_cat,
+                "contingency_isolated": ev_cat == "contingency_plan",
                 "evidence_tier": eff_tier,
                 "temporal_status": p3_temp_status,
                 "promoted_fact_id": promoted_fact_id,
@@ -568,6 +585,8 @@ def review_activation_candidate(
     return {
         "candidate_id": cand.id,
         "review_status": "approved",
+        "evidence_category": ev_cat,
+        "contingency_isolated": ev_cat == "contingency_plan",
         "temporal_status": p3_temp_status,
         "promoted_fact_id": promoted_fact_id,
         "promoted_variety_id": promoted_variety_id,
@@ -651,15 +670,33 @@ def compute_activation_readiness(
                 "english_name": spec.english_name,
                 "category": spec.category,
                 "is_priority_cohort": code in PRIORITY_CROP_COHORT,
+                "is_vidarbha_batch1_priority": code in VIDARBHA_BATCH1_PRIORITY_CROPS,
                 "catalogue_status": "registered",
                 "passes_phase4_gate": passes_phase4_gate,
                 "approved_active_facts_count": len(active_facts),
                 "pending_candidates_count": pending_cnt,
+                "contingency_candidates_count": sum(1 for c in c_cands if getattr(c, "evidence_category", None) == "contingency_plan"),
                 "archived_or_stale_count": archived_or_stale_count,
                 "covered_dimensions": sorted(dims_present),
                 "missing_dimensions": missing_dims,
             }
         )
+
+    contingency_total = sum(1 for c in cands if getattr(c, "evidence_category", None) == "contingency_plan")
+    source_ingestion_statuses = [
+        {
+            "source_key": s.source_key,
+            "source_name": s.source_name,
+            "language_code": getattr(s, "language_code", "en") or "en",
+            "ingestion_status": s.ingestion_status,
+            "access_status": s.access_status,
+            "licence_status": s.licence_status,
+            "last_ingestion_error": getattr(s, "last_ingestion_error", None),
+            "last_attempted_at": s.last_attempted_at.isoformat() if getattr(s, "last_attempted_at", None) else None,
+            "last_succeeded_at": s.last_succeeded_at.isoformat() if getattr(s, "last_succeeded_at", None) else None,
+        }
+        for s in sources
+    ]
 
     return {
         "filters": {"zone_code": zone_code, "district": district, "target_year": target_year},
@@ -667,7 +704,10 @@ def compute_activation_readiness(
         "crops_passing_phase4_gate": eligible_count,
         "crops_with_insufficient_evidence": len(crops_summary) - eligible_count,
         "priority_cohort": [c for c in crops_summary if c["is_priority_cohort"]],
+        "vidarbha_batch1_cohort": [c for c in crops_summary if c["is_vidarbha_batch1_priority"]],
         "all_crops": crops_summary,
         "licensing_blockers": licensing_blockers,
+        "contingency_candidates_count": contingency_total,
+        "source_ingestion_statuses": source_ingestion_statuses,
         "vidarbha_districts_supported": list(VIDARBHA_DISTRICTS),
     }

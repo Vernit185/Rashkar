@@ -57,6 +57,10 @@ class DataSourceRegistryModel(Base):
     source_type = Column(String(48), nullable=True)  # pdf_publication, webpage, dataset, api
     permitted_usage = Column(String(120), nullable=True)
     ingestion_status = Column(String(48), nullable=False, default="registered")
+    language_code = Column(String(16), nullable=True)
+    last_ingestion_error = Column(Text, nullable=True)
+    last_attempted_at = Column(DateTime, nullable=True)
+    last_succeeded_at = Column(DateTime, nullable=True)
     ownership_user_id = Column(String(36), nullable=True, index=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
@@ -246,6 +250,9 @@ class SourceDocumentModel(Base):
     final_url = Column(String(500), nullable=True)
     ocr_pages_count = Column(Integer, nullable=False, default=0)
     extraction_summary_json = Column(JSON, nullable=True)
+    language_code = Column(String(16), nullable=True)
+    publication_year = Column(Integer, nullable=True)
+    is_scanned = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     candidates = relationship("AgriculturalEvidenceCandidateModel", back_populates="document", cascade="all, delete-orphan")
@@ -301,6 +308,10 @@ class AgriculturalEvidenceCandidateModel(Base):
     promoted_fact_id = Column(String(36), nullable=True, index=True)
     promoted_variety_id = Column(String(36), nullable=True, index=True)
     promoted_rotation_id = Column(String(36), nullable=True, index=True)
+    evidence_category = Column(String(48), nullable=False, default="baseline_recommendation", index=True)
+    source_region_zone = Column(String(120), nullable=True)
+    taluka_exceptions = Column(Text, nullable=True)
+    language_code = Column(String(16), nullable=True)
 
     reviewed_by = Column(String(120), nullable=True)
     reviewed_at = Column(DateTime, nullable=True)

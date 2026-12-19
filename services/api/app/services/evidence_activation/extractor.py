@@ -19,6 +19,7 @@ from cropnet.services.api.app.services.data_foundation.crop_aliases import (
     resolve_crop_alias,
 )
 from cropnet.services.api.app.services.evidence_activation.sources_catalog import (
+    PDKV_SOURCE_ZONES,
     SOURCE_DEFINED_REGIONS,
     VIDARBHA_DISTRICTS,
 )
@@ -94,29 +95,98 @@ class _StructuredHtmlExtractor(HTMLParser):
         return self._blocks
 
 
+_CROP_PROSE_PATTERNS: Tuple[Tuple[str, str], ...] = (
+    (r"\b(?:cotton|bt\s*cotton)\b|कापूस", "cotton"),
+    (r"\b(?:soybean|soyabean)\b|सोयाबीन", "soybean"),
+    (r"\b(?:pigeonpea|pigeon\s*pea|tur|arhar|red\s*gram|redgram)\b|तूर", "pigeon_pea"),
+    (r"\b(?:sorghum|jowar)\b|ज्वारी", "sorghum"),
+    (r"\b(?:chickpea|bengal\s*gram|gram|chana)\b|हरभरा", "chickpea"),
+    (r"\b(?:rice|paddy)\b|भात", "rice"),
+    (r"\b(?:maize|corn)\b|मका", "maize"),
+    (r"\b(?:safflower|kardi)\b|करडई", "safflower"),
+)
+
+_CONTINGENCY_TRIGGERS = (
+    "contingency",
+    "delayed monsoon",
+    "delayed onset",
+    "late onset",
+    "dry spell",
+    "mid-season drought",
+    "terminal drought",
+    "early withdrawal",
+    "waterlogging",
+    "excess rain",
+    "heavy rainfall",
+    "in-situ moisture conservation",
+    "life saving irrigation",
+)
+
+
 def _detect_vidarbha_districts(text: str) -> List[str]:
     found: List[str] = []
     lower = (text or "").lower()
     for d in VIDARBHA_DISTRICTS:
-        if re.search(rf"\b{re.escape(d.lower())}\b", lower):
-            found.append(d)
+        patterns = [rf"\b{re.escape(d.lower())}\b"]
+        if d == "Buldana":
+            patterns.append(r"\bbuldhana\b")
+        if any(re.search(pat, lower) for pat in patterns):
+            if d not in found:
+                found.append(d)
     return found
+
+
+def _detect_pdkv_source_zone(text: str) -> Optional[str]:
+    lower = (text or "").lower()
+    for z in sorted(PDKV_SOURCE_ZONES, key=len, reverse=True):
+        if z.lower() in lower:
+            return z
+    return None
 
 
 def _detect_source_region(text: str) -> Optional[str]:
     lower = (text or "").lower()
-    for reg in SOURCE_DEFINED_REGIONS:
+    pdkv_z = _detect_pdkv_source_zone(text)
+    if pdkv_z:
+        return pdkv_z
+    for reg in sorted(SOURCE_DEFINED_REGIONS, key=len, reverse=True):
         if reg.lower().split("/")[0].strip() in lower:
             return reg
-    if "vidarbha" in lower:
+    if "vidarbha" in lower or "विदर्भ" in lower:
         return "Vidarbha"
-    if "marathwada" in lower:
+    if "marathwada" in lower or "मराठवाडा" in lower:
         return "Marathwada"
-    if "konkan" in lower:
+    if "konkan" in lower or "कोकण" in lower:
         return "Konkan"
     if "western maharashtra" in lower:
         return "Western Maharashtra"
     return None
+
+
+def _detect_taluka_exceptions(text: str) -> Optional[str]:
+    m = re.search(
+        r"((?:except|excluding|excluded\s+in|only\s+in|confined\s+to)\s+[^\n.;]{5,120}(?:taluka|tahsil|tehsil|zone|parts?)[^\n.;]{0,60})",
+        text or "",
+        re.IGNORECASE,
+    )
+    return m.group(1).strip() if m else None
+
+
+def _detect_language_code(text: str, language_hint: Optional[str] = None) -> str:
+    if language_hint in ("en", "mr"):
+        return language_hint
+    dev_count = sum(1 for ch in (text or "") if "\u0900" <= ch <= "\u097f")
+    return "mr" if dev_count >= 5 else "en"
+
+
+def _detect_evidence_category(text: str, source_key: Optional[str] = None) -> str:
+    sk = (source_key or "").lower()
+    if "crida" in sk or "contingency" in sk:
+        return "contingency_plan"
+    low = (text or "").lower()
+    if any(tok in low for tok in _CONTINGENCY_TRIGGERS):
+        return "contingency_plan"
+    return "baseline_recommendation"
 
 
 def _strict_map_zone(raw_zone: Optional[str]) -> Tuple[Optional[str], str]:
@@ -159,6 +229,8 @@ def _split_candidates_from_page(
     publication_year: Optional[int],
     default_source_region: Optional[str],
     is_icar_2025: bool = False,
+    source_key: Optional[str] = None,
+    language_hint: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Extract granular, source-attributed agronomic fact candidates from one page of text."""
     ensure_canonical_crops_seeded(db)
@@ -170,27 +242,76 @@ def _split_candidates_from_page(
     if not blocks:
         blocks = [text.strip()]
 
+    # Also split long single-newline recommendation documents into numbered/clause chunks if needed
+    refined_blocks: List[str] = []
+    for blk in blocks:
+        if len(blk) > 1200 and "\n" in blk:
+            parts = [
+                p.strip()
+                for p in re.split(r"\n(?=(?:\d+\.|Table\s+\d+|Recommendation|Crop\s*:|पिक\s*:))", blk, flags=re.IGNORECASE)
+                if len(p.strip()) >= 20
+            ]
+            refined_blocks.extend(parts or [blk])
+        else:
+            refined_blocks.append(blk)
+
     # Detect page-level headings/table labels for provenance context
     heading_match = re.search(r"^(?:Table\s+\d+[^\n]*|##?\s*[^\n]+|[A-Z][A-Za-z\s]{4,60}:)", text, re.MULTILINE)
     page_heading = heading_match.group(0).strip() if heading_match else None
 
-    for b_idx, block in enumerate(blocks, start=1):
+    for b_idx, block in enumerate(refined_blocks, start=1):
         crop_raw = _extract_field_line(block, (r"(?:Crop|पिक)\s*[:\-]\s*([^\n;|]+)",))
-        variety = _extract_field_line(block, (r"(?:Variet(?:y|ies)|Cultivar)\s*[:\-]\s*([^\n;|]+)",))
+        variety = _extract_field_line(block, (r"(?:Variet(?:y|ies)|Cultivar|वाण)\s*[:\-]\s*([^\n;|]+)",))
         zone_raw = _extract_field_line(block, (r"(?:Agro[\-\s]?Climatic\s*Zone|Zone|Region)\s*[:\-]\s*([^\n;|]+)",))
         district_raw = _extract_field_line(block, (r"(?:Districts?|Source\s*Applicability|Applicability)\s*[:\-]\s*([^\n;|]+)",))
-        season = _extract_field_line(block, (r"(?:Season)\s*[:\-]\s*([^\n;|]+)",))
-        sowing_win = _extract_field_line(block, (r"(?:Sowing\s*Window|Planting\s*Time|Sowing\s*Period)\s*[:\-]\s*([^\n;|]+)",))
-        soil_cond = _extract_field_line(block, (r"(?:Soil(?:\s*Conditions?|\s*Requirements?)?)\s*[:\-]\s*([^\n;|]+)",))
-        climate_cond = _extract_field_line(block, (r"(?:Climate|Rainfall|Temperature)\s*[:\-]\s*([^\n;|]+)",))
-        irrigation = _extract_field_line(block, (r"(?:Irrigation|Water(?:\s*Requirement)?)\s*[:\-]\s*([^\n;|]+)",))
-        duration = _extract_field_line(block, (r"(?:Duration|Maturity)\s*[:\-]\s*([^\n;|]+)",))
-        seed_rate = _extract_field_line(block, (r"(?:Seed\s*Rate)\s*[:\-]\s*([^\n;|]+)",))
-        spacing = _extract_field_line(block, (r"(?:Spacing)\s*[:\-]\s*([^\n;|]+)",))
-        nutrient = _extract_field_line(block, (r"(?:Nutrients?|Fertilizer\s*Dose|NPK)\s*[:\-]\s*([^\n;|]+)",))
-        rotation = _extract_field_line(block, (r"(?:Rotation|Intercropping)\s*[:\-]\s*([^\n;|]+)",))
+        season = _extract_field_line(block, (r"(?:Season|हंगाम)\s*[:\-]\s*([^\n;|]+)",))
+        sowing_win = _extract_field_line(block, (r"(?:Sowing\s*Window|Planting\s*Time|Sowing\s*Period|पेरणी\s*कालावधी)\s*[:\-]\s*([^\n;|]+)",))
+        soil_cond = _extract_field_line(block, (r"(?:Soil(?:\s*Conditions?|\s*Requirements?)?|जमीन)\s*[:\-]\s*([^\n;|]+)",))
+        climate_cond = _extract_field_line(block, (r"(?:Climate|Rainfall|Temperature|हवामान|पाऊस)\s*[:\-]\s*([^\n;|]+)",))
+        irrigation = _extract_field_line(block, (r"(?:Irrigation|Water(?:\s*Requirement)?|सिंचन|ओलित)\s*[:\-]\s*([^\n;|]+)",))
+        duration = _extract_field_line(block, (r"(?:Duration|Maturity|कालावधी)\s*[:\-]\s*([^\n;|]+)",))
+        seed_rate = _extract_field_line(block, (r"(?:Seed\s*Rate|बियाणे\s*प्रमाण)\s*[:\-]\s*([^\n;|]+)",))
+        spacing = _extract_field_line(block, (r"(?:Spacing|अंतर)\s*[:\-]\s*([^\n;|]+)",))
+        nutrient = _extract_field_line(block, (r"(?:Nutrients?|Fertilizer\s*Dose|NPK|खत\s*मात्रा)\s*[:\-]\s*([^\n;|]+)",))
+        rotation = _extract_field_line(block, (r"(?:Rotation|Intercropping|पीक\s*फेरपालट|आंतरपीक)\s*[:\-]\s*([^\n;|]+)",))
         protection = _extract_field_line(block, (r"(?:Crop\s*Protection|Plant\s*Protection|Pest\s*Management)\s*[:\-]\s*([^\n;|]+)",))
         general_adv = _extract_field_line(block, (r"(?:General\s*Advis(?:e|ory)|Extension\s*Note)\s*[:\-]\s*([^\n;|]+)",))
+
+        # Prose-level PDKV / ICAR-CRIDA extraction ONLY when explicit recommendation or agronomic clause exists
+        is_prose_rec = bool(
+            re.search(
+                r"\b(?:recommended|recommendation|spacing|seed\s*rate|npk|variety|varieties|intercrop|contingency|rainfed|sowing|शिफारस|वाण|पेरणी|आंतरपीक|बियाणे)\b",
+                block,
+                re.IGNORECASE,
+            )
+        )
+        if not crop_raw and is_prose_rec:
+            for c_pat, c_canon in _CROP_PROSE_PATTERNS:
+                if re.search(c_pat, block, re.IGNORECASE):
+                    crop_raw = c_canon
+                    break
+
+        if crop_raw and is_prose_rec:
+            if not spacing:
+                m_sp = re.search(r"(\d+\s*[x×]\s*\d+\s*cm)", block, re.IGNORECASE)
+                if m_sp:
+                    spacing = m_sp.group(1)
+            if not seed_rate:
+                m_sr = re.search(r"(?:seed\s*rate(?:\s*of)?\s*|बियाणे\s*)(\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*kg/ha)", block, re.IGNORECASE)
+                if m_sr:
+                    seed_rate = m_sr.group(1)
+            if not nutrient:
+                m_npk = re.search(r"(\d+\s*:\s*\d+\s*:\s*\d+\s*(?:kg\s*)?NPK(?:/ha)?)", block, re.IGNORECASE)
+                if m_npk:
+                    nutrient = m_npk.group(1)
+            if not variety:
+                m_var = re.search(r"\b((?:PKV|AKV|PDKV|ICPL|BSMR|AKG|JS|Phule|Karjat|Sindewahi|AKH|NHH)[\-\s]?[A-Za-z0-9\-]{1,12})\b", block)
+                if m_var:
+                    variety = m_var.group(1).strip()
+            if not rotation:
+                m_rot = re.search(r"((?:intercropping|crop\s*rotation|आंतरपीक)[^\n.;]{5,90})", block, re.IGNORECASE)
+                if m_rot:
+                    rotation = m_rot.group(1).strip()
 
         table_m = re.search(r"(Table\s+\d+(?:\.\d+)?)", block, re.IGNORECASE)
         page_ref = (
@@ -207,14 +328,21 @@ def _split_candidates_from_page(
 
         if not any((crop_raw, variety, sowing_win, soil_cond, climate_cond, irrigation, duration, seed_rate, spacing, nutrient, rotation, protection, general_adv)):
             continue
+        if crop_raw and not any((variety, sowing_win, season, soil_cond, climate_cond, irrigation, duration, seed_rate, spacing, nutrient, rotation, protection, general_adv)):
+            if "contingency" in block.lower() or "recommend" in block.lower() or "शिफारस" in block:
+                general_adv = block[:250].strip()
 
         alias_info = resolve_crop_alias(db, crop_raw) if crop_raw else {"canonical_crop_code": None, "status": "unmapped"}
         canonical_code = alias_info.get("canonical_crop_code")
         ambig_crop = bool(crop_raw and (alias_info.get("status") not in ("mapped", "approved")))
 
         vidarbha_hits = _detect_vidarbha_districts(f"{district_raw or ''} {block}")
-        geo_orig = zone_raw or district_raw or _detect_source_region(block) or default_source_region
-        zone_code, zone_status = _strict_map_zone(zone_raw)
+        pdkv_zone = _detect_pdkv_source_zone(f"{zone_raw or ''} {block}")
+        geo_orig = pdkv_zone or zone_raw or district_raw or _detect_source_region(block) or default_source_region
+        zone_code, zone_status = _strict_map_zone(zone_raw or pdkv_zone)
+        taluka_exc = _detect_taluka_exceptions(block)
+        lang_code = _detect_language_code(block, language_hint)
+        ev_category = _detect_evidence_category(block, source_key=source_key)
 
         # Preserve explicit Vidarbha district list when ICAR Maharashtra or Vidarbha advisory applies
         if is_icar_2025 and "vidarbha" in (geo_orig or "").lower() and not vidarbha_hits:
@@ -225,8 +353,6 @@ def _split_candidates_from_page(
 
         if is_icar_2025 or publication_year == 2025:
             temp_status = "archived_2025"
-        elif publication_year is not None and publication_year < 2025:
-            temp_status = "historical_unconfirmed"
         else:
             temp_status = "historical_unconfirmed"
 
@@ -288,8 +414,12 @@ def _split_candidates_from_page(
                     "evidence_tier": "tier_1" if "icar" in (default_source_region or "").lower() or ftype != "general_advice" else "tier_2",
                     "temporal_status": temp_status,
                     "applicable_year": publication_year,
+                    "evidence_category": ev_category,
+                    "source_region_zone": pdkv_zone or _detect_pdkv_source_zone(geo_orig or ""),
+                    "taluka_exceptions": taluka_exc,
+                    "language_code": lang_code,
                     "page_or_table_ref": page_ref,
-                    "supporting_passage": block[:1500],
+                    "supporting_passage": block[:450],
                     "extraction_method": extraction_method,
                 }
             )
@@ -304,6 +434,8 @@ def extract_pdf_with_ocr_fallback(
     publication_year: Optional[int],
     default_source_region: Optional[str],
     is_icar_2025: bool = False,
+    source_key: Optional[str] = None,
+    language_hint: Optional[str] = None,
     ocr_client: Optional[OllamaOCRClient] = None,
 ) -> ExtractedDocumentResult:
     """Extract PDF page-by-page with native text first and local OCR fallback for scanned pages."""
@@ -342,6 +474,8 @@ def extract_pdf_with_ocr_fallback(
                     publication_year=publication_year,
                     default_source_region=default_source_region,
                     is_icar_2025=is_icar_2025,
+                    source_key=source_key,
+                    language_hint=language_hint,
                 )
             )
             continue
@@ -413,6 +547,8 @@ def extract_pdf_with_ocr_fallback(
                     publication_year=publication_year,
                     default_source_region=default_source_region,
                     is_icar_2025=is_icar_2025,
+                    source_key=source_key,
+                    language_hint=language_hint,
                 )
             )
 
@@ -436,6 +572,8 @@ def extract_html_document(
     source_url: str,
     publication_year: Optional[int],
     default_source_region: Optional[str],
+    source_key: Optional[str] = None,
+    language_hint: Optional[str] = None,
 ) -> ExtractedDocumentResult:
     """Extract visible structured text sections from an allowlisted official HTML page."""
     try:
@@ -467,6 +605,8 @@ def extract_html_document(
         publication_year=publication_year,
         default_source_region=default_source_region,
         is_icar_2025=False,
+        source_key=source_key,
+        language_hint=language_hint,
     )
     return ExtractedDocumentResult(
         page_count=1,

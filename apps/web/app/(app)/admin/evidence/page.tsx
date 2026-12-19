@@ -45,6 +45,8 @@ export default function AdminEvidenceReviewPage() {
   const [zoneFilter, setZoneFilter] = useState("");
   const [seasonFilter, setSeasonFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending_review");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [languageFilter, setLanguageFilter] = useState("");
 
   // Preview & review state
   const [previewDoc, setPreviewDoc] = useState<DocumentPreviewResponse | null>(null);
@@ -69,6 +71,8 @@ export default function AdminEvidenceReviewPage() {
           zone_code: zoneFilter || undefined,
           season: seasonFilter || undefined,
           review_status: statusFilter || undefined,
+          evidence_category: categoryFilter || undefined,
+          language_code: languageFilter || undefined,
         }),
         evidenceActivationApi.getReadiness(),
       ]);
@@ -81,7 +85,17 @@ export default function AdminEvidenceReviewPage() {
     } finally {
       setLoading(false);
     }
-  }, [cropFilter, institutionFilter, sourceFilter, districtFilter, zoneFilter, seasonFilter, statusFilter]);
+  }, [
+    cropFilter,
+    institutionFilter,
+    sourceFilter,
+    districtFilter,
+    zoneFilter,
+    seasonFilter,
+    statusFilter,
+    categoryFilter,
+    languageFilter,
+  ]);
 
   useEffect(() => {
     loadAll();
@@ -99,6 +113,23 @@ export default function AdminEvidenceReviewPage() {
       await loadAll();
     } catch (err: any) {
       setError(err?.message || `URL ingestion failed for ${sourceKey}.`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunVidarbhaBatch = async (resumeFailedOnly: boolean) => {
+    try {
+      setBusyId(resumeFailedOnly ? "vidarbha_resume" : "vidarbha_batch");
+      setError(null);
+      setActionMsg(null);
+      const res = await evidenceActivationApi.runVidarbhaBatch({ resume_failed_only: resumeFailedOnly });
+      setActionMsg(
+        `Vidarbha Batch 1: ${res.succeeded_count} succeeded, ${res.deduplicated_count} deduplicated, ${res.failed_count} failed (${res.total_candidates_extracted} candidate facts extracted).`
+      );
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || "Vidarbha Batch 1 run failed.");
     } finally {
       setBusyId(null);
     }
@@ -236,6 +267,24 @@ export default function AdminEvidenceReviewPage() {
                 <option value="approved">approved</option>
                 <option value="rejected">rejected</option>
               </select>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="h-9 rounded-md border border-line bg-white px-3 text-xs"
+              >
+                <option value="">All Categories</option>
+                <option value="baseline_recommendation">Baseline Recommendation</option>
+                <option value="contingency_plan">Contingency Plan (CRIDA)</option>
+              </select>
+              <select
+                value={languageFilter}
+                onChange={(e) => setLanguageFilter(e.target.value)}
+                className="h-9 rounded-md border border-line bg-white px-3 text-xs"
+              >
+                <option value="">All Languages</option>
+                <option value="en">English (en)</option>
+                <option value="mr">Marathi (mr)</option>
+              </select>
               <Button variant="outline" size="sm" onClick={loadAll} className="h-9 text-xs">
                 Apply Filters
               </Button>
@@ -267,6 +316,20 @@ export default function AdminEvidenceReviewPage() {
                             {cand.candidate_fact_type && (
                               <Badge variant="outline" className="text-[10px]">{cand.candidate_fact_type}</Badge>
                             )}
+                            {cand.evidence_category === "contingency_plan" ? (
+                              <Badge className="text-[10px] bg-amber-100 text-amber-900 border-0">
+                                contingency_plan (isolated)
+                              </Badge>
+                            ) : (
+                              <Badge className="text-[10px] bg-emerald-50 text-emerald-800 border-0">
+                                baseline
+                              </Badge>
+                            )}
+                            {cand.language_code && (
+                              <Badge variant="outline" className="text-[10px] uppercase">
+                                {cand.language_code}
+                              </Badge>
+                            )}
                             <Badge className="text-[10px] bg-slate-100 text-slate-800 border-0">
                               {cand.review_status}
                             </Badge>
@@ -293,8 +356,15 @@ export default function AdminEvidenceReviewPage() {
                         <div>
                           <span className="text-muted block">Geography Scope</span>
                           <strong className="text-ink">
-                            {cand.agro_climatic_zone_code || cand.district_applicability || cand.geography_original || "Unverified"}
+                            {cand.agro_climatic_zone_code ||
+                              cand.source_region_zone ||
+                              cand.district_applicability ||
+                              cand.geography_original ||
+                              "Unverified"}
                           </strong>
+                          {cand.taluka_exceptions && (
+                            <span className="block text-[10px] text-amber-800">{cand.taluka_exceptions}</span>
+                          )}
                         </div>
                         <div>
                           <span className="text-muted block">Tier & Temporal</span>
@@ -461,13 +531,45 @@ export default function AdminEvidenceReviewPage() {
 
         {/* ── TAB 2: OFFICIAL SOURCES & ALLOWLISTED INGESTION ── */}
         <TabsContent value="sources" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-white p-4">
+            <div className="text-xs text-ink">
+              <strong>Vidarbha Evidence Batch 1:</strong> PDKV Joint AGRESCO (EN/MR) + ICAR-CRIDA Maharashtra Contingency Sources
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                disabled={busyId !== null}
+                onClick={() => handleRunVidarbhaBatch(false)}
+                className="bg-forest text-white text-xs h-8"
+              >
+                Run Vidarbha Batch 1
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyId !== null}
+                onClick={() => handleRunVidarbhaBatch(true)}
+                className="text-xs h-8"
+              >
+                Resume Failed Sources Only
+              </Button>
+            </div>
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             {sources.map((src) => (
               <Card key={src.source_key} className="border-line">
                 <CardContent className="p-5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-extrabold text-ink">{src.source_name}</h3>
+                      <h3 className="text-sm font-extrabold text-ink">
+                        {src.source_name}{" "}
+                        {src.language_code && (
+                          <span className="ml-1 text-[10px] font-semibold uppercase text-muted">
+                            [{src.language_code}]
+                          </span>
+                        )}
+                      </h3>
                       <p className="text-xs text-muted">{src.publisher}</p>
                     </div>
                     <Badge
@@ -481,6 +583,11 @@ export default function AdminEvidenceReviewPage() {
                     <p><strong>Scope:</strong> {src.geographic_coverage}</p>
                     <p><strong>Attribution:</strong> {src.attribution_requirement || "Required"}</p>
                     <p><strong>Versions Ingested:</strong> {src.versions_count} · Status: {src.ingestion_status}</p>
+                    {src.last_ingestion_error && (
+                      <p className="text-red-700 font-medium">
+                        <strong>Last Error:</strong> {src.last_ingestion_error}
+                      </p>
+                    )}
                     <p className="text-muted">{src.operational_licence_note}</p>
                   </div>
                   <div className="flex flex-wrap gap-2 pt-1">
@@ -580,6 +687,39 @@ export default function AdminEvidenceReviewPage() {
                   </div>
                 </CardContent>
               </Card>
+
+              {readiness.vidarbha_batch1_cohort && readiness.vidarbha_batch1_cohort.length > 0 && (
+                <Card className="border-line">
+                  <CardContent className="p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-extrabold text-ink">
+                        Vidarbha Batch 1 Crop Readiness (Cotton, Soybean, Pigeon Pea, Sorghum, Chickpea, Rice)
+                      </h3>
+                      <span className="text-[11px] text-muted">
+                        Contingency candidates (isolated): {readiness.contingency_candidates_count ?? 0}
+                      </span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {readiness.vidarbha_batch1_cohort.map((item) => (
+                        <div key={item.canonical_crop_code} className="rounded-xl border border-line p-3 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between">
+                            <strong className="text-ink">{item.english_name}</strong>
+                            <Badge className={item.passes_phase4_gate ? "bg-leaf text-white border-0 text-[10px]" : "bg-amber-100 text-amber-900 border-0 text-[10px]"}>
+                              {item.passes_phase4_gate ? "Phase 4 Ready" : "Insufficient"}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] text-muted">
+                            Approved: {item.approved_active_facts_count} · Pending: {item.pending_candidates_count} · Contingency: {item.contingency_candidates_count ?? 0}
+                          </p>
+                          {item.missing_dimensions.length > 0 && (
+                            <p className="text-[10px] text-amber-800">Missing: {item.missing_dimensions.join(", ")}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
 
               {readiness.licensing_blockers.length > 0 && (
                 <Card className="border-amber-200 bg-amber-50/40">

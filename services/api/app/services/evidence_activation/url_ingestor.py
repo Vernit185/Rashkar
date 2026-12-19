@@ -200,6 +200,8 @@ def ingest_official_source_bytes(
     src = db.query(DataSourceRegistryModel).filter(DataSourceRegistryModel.source_key == source_key).first()
     if src is None:
         raise ControlledUrlIngestionError(f"Source '{source_key}' is not registered.")
+    now = datetime.utcnow()
+    src.last_attempted_at = now
 
     if not raw_bytes:
         raise ControlledUrlIngestionError("Payload cannot be empty.")
@@ -249,12 +251,17 @@ def ingest_official_source_bytes(
             publication_year=src.publication_year,
             default_source_region=src.geographic_coverage,
             is_icar_2025=(source_key == "icar_kharif_agro_advisories_2025"),
+            source_key=source_key,
+            language_hint=getattr(src, "language_code", None),
             ocr_client=ocr_client,
         )
         cand_dicts = extracted.candidates
         pages_payload = extracted.pages
         page_count = extracted.page_count
         ocr_pages = extracted.ocr_pages_count
+        is_scanned_doc = bool(
+            ocr_pages > 0 or extracted.ocr_unavailable_pages or any(p.get("extraction_mode") == "native_empty" for p in pages_payload)
+        )
         warnings = extracted.warnings
     elif is_html:
         fmt = "html"
@@ -264,11 +271,14 @@ def ingest_official_source_bytes(
             source_url=source_url or src.source_url or filename,
             publication_year=src.publication_year,
             default_source_region=src.geographic_coverage,
+            source_key=source_key,
+            language_hint=getattr(src, "language_code", None),
         )
         cand_dicts = extracted.candidates
         pages_payload = extracted.pages
         page_count = extracted.page_count
         ocr_pages = 0
+        is_scanned_doc = False
         warnings = extracted.warnings
     else:
         fmt, _, _ = validate_upload_bytes(raw_bytes, filename)
@@ -282,14 +292,31 @@ def ingest_official_source_bytes(
         pages_payload = [{"page_number": 1, "text": f"Structured {fmt.upper()} import ({len(recs)} rows)", "extraction_mode": fmt}]
         page_count = 1
         ocr_pages = 0
+        is_scanned_doc = False
         warnings = []
 
-    storage_uri = store_private_dataset_artifact(
-        source_key=source_key,
-        version_label=eff_ver,
-        filename=filename,
-        raw_bytes=raw_bytes,
-    )
+    # Req 12: When reuse rights are unclear (permission_pending), do NOT copy full copyrighted publication
+    # to disk or DB; store only minimum permitted excerpts + checksum & source URL reference.
+    if src.licence_status == "permission_pending" and not src.redistribution_allowed:
+        storage_uri = "memory_redacted_pending_permission"
+        stored_pages_payload = [
+            {
+                "page_number": p.get("page_number"),
+                "text": (p.get("text") or "")[:400],
+                "excerpt_only": True,
+                "extraction_mode": p.get("extraction_mode"),
+                "ocr_status": p.get("ocr_status"),
+            }
+            for p in pages_payload
+        ]
+    else:
+        storage_uri = store_private_dataset_artifact(
+            source_key=source_key,
+            version_label=eff_ver,
+            filename=filename,
+            raw_bytes=raw_bytes,
+        )
+        stored_pages_payload = pages_payload
 
     version_row = DatasetVersionModel(
         source_id=src.id,
@@ -338,12 +365,15 @@ def ingest_official_source_bytes(
         publication_date=publication_date,
         edition=edition,
         page_count=page_count,
-        extracted_pages_json=pages_payload,
+        extracted_pages_json=stored_pages_payload,
         source_url=source_url or src.source_url,
         fetch_status=fetch_status,
         http_status_code=http_status_code,
         final_url=final_url,
         ocr_pages_count=ocr_pages,
+        language_code=getattr(src, "language_code", None),
+        publication_year=src.publication_year,
+        is_scanned=is_scanned_doc,
         extraction_summary_json={
             "warnings": warnings,
             "ocr_pages_count": ocr_pages,
@@ -422,6 +452,10 @@ def ingest_official_source_bytes(
             missing_unit_flag=bool(cd.get("missing_unit_flag")),
             ambiguous_crop_flag=ambig_crop,
             uncertain_geography_flag=bool(cd.get("uncertain_geography_flag")),
+            evidence_category=cd.get("evidence_category", "baseline_recommendation"),
+            source_region_zone=cd.get("source_region_zone"),
+            taluka_exceptions=cd.get("taluka_exceptions"),
+            language_code=cd.get("language_code") or getattr(src, "language_code", None),
         )
         db.add(cand_model)
         db.flush()
@@ -445,6 +479,8 @@ def ingest_official_source_bytes(
 
     _flag_candidate_conflicts(db, created_models)
     src.ingestion_status = "ingested_pending_review"
+    src.last_ingestion_error = None
+    src.last_succeeded_at = datetime.utcnow()
 
     run_row.records_ingested = len(created_models)
     run_row.anomaly_count = len(warnings)
@@ -483,13 +519,25 @@ def ingest_official_source_url(
     src = db.query(DataSourceRegistryModel).filter(DataSourceRegistryModel.source_key == source_key).first()
     if src is None:
         raise ControlledUrlIngestionError(f"Source '{source_key}' is not registered.")
+    now = datetime.utcnow()
+    src.last_attempted_at = now
     if not src.source_url:
         raise ControlledUrlIngestionError(f"Source '{source_key}' does not have an official URL registered.")
 
-    raw_bytes, mime_type, final_url, status_code = _fetch_allowlisted_bytes(
-        src.source_url,
-        transport=transport,
-    )
+    src.last_attempted_at = datetime.utcnow()
+    try:
+        raw_bytes, mime_type, final_url, status_code = _fetch_allowlisted_bytes(
+            src.source_url,
+            transport=transport,
+        )
+    except (AllowlistSecurityError, ControlledUrlIngestionError) as exc:
+        msg = str(exc)
+        src.last_ingestion_error = msg
+        src.ingestion_status = "tls_verification_failed" if "CERTIFICATE_VERIFY_FAILED" in msg or "SSL" in msg else "url_ingestion_failed"
+        if "CERTIFICATE_VERIFY_FAILED" in msg or "SSL" in msg:
+            src.access_status = "unavailable"
+        db.commit()
+        raise
     inferred_name = final_url.rstrip("/").split("/")[-1].split("?")[0] or f"{source_key}.{'pdf' if 'pdf' in mime_type else 'html'}"
     if "." not in inferred_name:
         inferred_name += ".pdf" if "pdf" in mime_type else ".html"

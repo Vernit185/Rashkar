@@ -1348,6 +1348,10 @@ export interface OfficialEvidenceSource {
   attribution_requirement?: string | null;
   redistribution_allowed: boolean;
   ingestion_status: string;
+  language_code?: string;
+  last_ingestion_error?: string | null;
+  last_attempted_at?: string | null;
+  last_succeeded_at?: string | null;
   operational_licence_eligible: boolean;
   operational_licence_note: string;
   versions_count: number;
@@ -1416,6 +1420,10 @@ export interface ActivationCandidate {
   agro_climatic_zone_raw?: string | null;
   agro_climatic_zone_code?: string | null;
   zone_mapping_status: string;
+  source_region_zone?: string | null;
+  taluka_exceptions?: string | null;
+  evidence_category?: string;
+  language_code?: string;
   geography_original?: string | null;
   district_applicability?: string | null;
   vidarbha_districts?: string[] | null;
@@ -1460,10 +1468,12 @@ export interface ActivationCropReadinessItem {
   english_name: string;
   category: string;
   is_priority_cohort: boolean;
+  is_vidarbha_batch1_priority?: boolean;
   catalogue_status: string;
   passes_phase4_gate: boolean;
   approved_active_facts_count: number;
   pending_candidates_count: number;
+  contingency_candidates_count?: number;
   archived_or_stale_count: number;
   covered_dimensions: string[];
   missing_dimensions: string[];
@@ -1475,6 +1485,7 @@ export interface ActivationReadinessReport {
   crops_passing_phase4_gate: number;
   crops_with_insufficient_evidence: number;
   priority_cohort: ActivationCropReadinessItem[];
+  vidarbha_batch1_cohort?: ActivationCropReadinessItem[];
   all_crops: ActivationCropReadinessItem[];
   licensing_blockers: Array<{
     source_key: string;
@@ -1482,5 +1493,43 @@ export interface ActivationReadinessReport {
     licence_status: string;
     source_url?: string | null;
   }>;
+  contingency_candidates_count?: number;
+  source_ingestion_statuses?: Array<{
+    source_key: string;
+    source_name: string;
+    language_code?: string;
+    ingestion_status: string;
+    access_status: string;
+    licence_status: string;
+    last_ingestion_error?: string | null;
+    last_attempted_at?: string | null;
+    last_succeeded_at?: string | null;
+  }>;
   vidarbha_districts_supported: string[];
+}
+
+export interface VidarbhaBatchRunResult {
+  batch_name: string;
+  total_sources_targeted: number;
+  succeeded_count: number;
+  deduplicated_count: number;
+  skipped_already_ingested_count: number;
+  failed_count: number;
+  total_candidates_extracted: number;
+  results: Array<{
+    source_key: string;
+    status: string;
+    language_code?: string;
+    licence_status?: string;
+    document_id?: string | null;
+    page_count?: number;
+    ocr_pages_count?: number;
+    candidates_extracted: number;
+    error?: string | null;
+  }>;
+  readiness_summary: {
+    crops_passing_phase4_gate: number;
+    vidarbha_batch1_cohort: ActivationCropReadinessItem[];
+    contingency_candidates_count: number;
+  };
 }

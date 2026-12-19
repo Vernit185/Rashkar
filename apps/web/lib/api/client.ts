@@ -54,6 +54,7 @@ import type {
   DocumentPreviewResponse,
   IngestedSourceDocument,
   OfficialEvidenceSource,
+  VidarbhaBatchRunResult,
 } from "./types";
 
 export const API_BASE_URL =
@@ -580,6 +581,8 @@ export const evidenceActivationApi = {
     zone_code?: string;
     season?: string;
     review_status?: string;
+    evidence_category?: string;
+    language_code?: string;
   }) => {
     const params = new URLSearchParams();
     if (filters?.crop) params.set("crop", filters.crop);
@@ -589,6 +592,8 @@ export const evidenceActivationApi = {
     if (filters?.zone_code) params.set("zone_code", filters.zone_code);
     if (filters?.season) params.set("season", filters.season);
     if (filters?.review_status) params.set("review_status", filters.review_status);
+    if (filters?.evidence_category) params.set("evidence_category", filters.evidence_category);
+    if (filters?.language_code) params.set("language_code", filters.language_code);
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<ActivationCandidate[]>(`/api/v1/evidence-activation/candidates${qs}`);
   },
@@ -608,4 +613,9 @@ export const evidenceActivationApi = {
     const qs = params.toString() ? `?${params.toString()}` : "";
     return apiFetch<ActivationReadinessReport>(`/api/v1/evidence-activation/readiness${qs}`);
   },
+  runVidarbhaBatch: (payload?: { source_keys?: string[]; resume_failed_only?: boolean }) =>
+    apiFetch<VidarbhaBatchRunResult>("/api/v1/evidence-activation/vidarbha-batch/run", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
 };
